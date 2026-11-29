@@ -23,6 +23,27 @@ public sealed class SqlLambdaJoinInferenceTest
     private static SqlLambdaQuery Create(SqlOptions options = null) =>
         SqlQueryRuntimeFactory.CreateLambdaQuery(new Mock<ISqlQueryPlanExecutor>().Object, new TestSqlBuilder(options: options));
 
+    /// <summary>可选连接关闭时保留来源，开启时使用指定别名和连接类型。</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void ConditionalJoin_ShouldRespectConditionAndJoinType(bool enabled, bool left)
+    {
+        var query = Create().From<Node>("fixed").Select<Node>(n => new { n.Id });
+        var result = left
+            ? query.LeftJoinIf<Node, Kind>(enabled, (n, k) => n.KindId == k.Id, "chosen")
+            : query.JoinIf<Node, Kind>(enabled, (n, k) => n.KindId == k.Id, "chosen");
+        Assert.Same(query, result);
+        var expected = "Select [fixed].[NodeId] As [Id] \r\nFrom [Nodes] As [fixed]";
+        if (enabled)
+            expected += left
+                ? " \r\nLeft Join [Kinds] As [chosen] On [fixed].[KindId]=[chosen].[Id]"
+                : " \r\nJoin [Kinds] As [chosen] On [fixed].[KindId]=[chosen].[Id]";
+        Assert.Equal(expected, query.ToSql());
+    }
+
     /// <summary>
     /// 验证表别名策略变化后连接仍限定两个来源。
     /// </summary>

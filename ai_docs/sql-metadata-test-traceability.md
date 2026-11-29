@@ -1,5 +1,73 @@
 # SQL Metadata Test Traceability
 
+## 集合 Contains 取反自动模板增量（待独立复审）
+
+完整独占单来源链中的显式 tuple 支持直接集合叶子的单层或多层 `!`；一个取反集合可单独使用或搭配一个标量，多集合沿既有限定 AND/OR 形状组合并可混合直接标量。SQL 保留桥接的 `Not (In(...))` 及 `Not (1 = 0)`，null 元素遵循 SQL 三值逻辑；组合整体取反、与标量取反混合、未支持集合类型仍按原路径处理。下文旧轮次的范围和状态是历史记录，以本节为准。
+
+| 生产符号及职责 | 直接测试方法 |
+| --- | --- |
+| `SqlQueryGenerator.TryTemplateOperation` / `CollectComparisons`：识别取反集合叶子并维持组合和类型的回退边界 | `Bing.Data.Sql.Generators.Tests.SqlQueryGeneratorTest.NegatedCollection_SingleAndDouble_ReuseAndPreserveBridgeSql`、`NegatedCollection_OneCollectionAndScalar_ReuseAndBindCurrentValues`、`NegatedCollection_MixedEqualTotalAndCurrentValues_AreSeparated`、`NegatedCollection_RepeatedAndDisabled_EnumerateOnlyAtEachEnabledOccurrence`、`NegatedCollection_ListUsesTemplate_UnsupportedReadOnlyListUsesBridge`、`NegatedCollection_GroupedNot_RemainsBridgeFallback`、`NegatedCollection_ScalarNotMixed_RemainsBridgeFallback`、`MultiCollectionTemplate_NegatedContains_UsesTemplate`、`CompositeCollectionTemplate_NegatedContains_UsesTemplate` |
+| `SqlGeneratedQueryBridge.WherePredicate` / `SqlGeneratedQueryTemplate.State.Add` / `State.ArgumentShape`：原桥接参数与空值语义、失败回滚及当前值 | `Bing.Data.Sql.Tests.SqlGeneratedMultiCollectionTemplateTest.NegatedCollection_BridgeParity_NullEmptyDuplicatesAndCurrentValues`、`NegatedCollection_EnumerationAndConversionFailures_RollBackAndRetry` |
+| `State.TryPrepare` / 有界形状缓存：映射变更、并发值隔离及淘汰 | `Bing.Data.Sql.Tests.SqlGeneratedMultiCollectionTemplateTest.NegatedCollection_MappingVersion_IsolatesAndRestoresSql`、`NegatedCollection_ConcurrentRequestsAndCacheEviction_KeepValuesSeparate` |
+| 生成计划和 SQLite 执行 | `Bing.Data.Sql.Generators.Tests.SqlQueryGeneratorTest.NegatedCollection_GeneratedPlans_SqlitePreservesThreeValuedLogic`、`Bing.Dapper.Sqlite.Tests.Integration.SqlQuery.SqliteGeneratedMultiCollectionTemplateTest.NegatedCollection_ExecutesCurrentRowsThroughSqliteQuery` |
+
+## 复合集合与独立标量槽自动模板增量（待独立复审）
+
+限定已有独占链和显式 tuple：一个非 byte 数组、`List<T>` 或 `IEnumerable<T>` 的 `Contains`，与另一直接标量槽比较以 AND/OR 组合。多集合、集合取反和其他未识别表达式继续桥接或既有回退。旧 167 选集及其证据保留。
+
+| 最终生产符号 / 职责 | 直接测试项目、类和方法 |
+| --- | --- |
+| `SqlQueryGenerator.TryTemplateOperation`、`SupportsIndexedTemplate`：识别集合及独立槽并检测运行库协议，限定准入与回退 | `Bing.Data.Sql.Generators.Tests.SqlQueryGeneratorTest.CompositeCollectionTemplate_And_UsesTemplateAndCurrentValues`、`CompositeCollectionTemplate_Or_ScalarNullAndCollectionLengths`、`CompositeCollectionTemplate_Array_UsesCurrentValues`、`CompositeCollectionTemplate_OldRuntimeWithoutCollectionProtocol_UsesBridge`、`CompositeCollectionTemplate_TwoContains_FallsBackWithoutChangingBridge`、`CompositeCollectionTemplate_NegatedContains_UsesTemplate` |
+| `SqlGeneratedQueryTemplate.Operation(..., collectionShape)`、`State.Add`、`State.ArgumentShape`：一次绑定、展开长度及逐槽 null 身份，参数顺序、冷/热隔离、回滚与重入 | `Bing.Data.Sql.Tests.SqlGeneratedCompositeCollectionTemplateTest.CollectionSlots_CompilePerLengthNullAndEnabledShape`、`CollectionSlots_EnumerateOncePerBinding_AndKeepCurrentValues`、`CollectionSlots_EnumerationFailure_RollsBackEarlierScalarAndRetries`、`CollectionSlots_ConverterFailureAndReentry_RollBackAndRetry`；`Bing.Data.Sql.Generators.Tests.SqlQueryGeneratorTest.CompositeCollectionTemplate_ShapesAndRepeatedCollection_AreIsolated` |
+| `SqlGeneratedQueryTemplate.State.TryPrepare`、形状缓存：映射版本、容量淘汰、并发与请求集合生命周期 | `Bing.Data.Sql.Tests.SqlGeneratedCompositeCollectionTemplateTest.CollectionSlots_MappingVersion_IsolatesAndRestoresShape`、`CollectionSlots_CacheIsBoundedAndRecompilesEvictedShape`、`CollectionSlots_ConcurrentRequests_KeepIndependentParameters`、`CollectionSlots_CacheDoesNotRetainRequestCollection` |
+| 生成计划及实际数据库执行 | `Bing.Data.Sql.Generators.Tests.SqlQueryGeneratorTest.CompositeCollectionTemplate_ExecutesCurrentValuesInSqlite`；`Bing.Dapper.Sqlite.Tests.Integration.SqlQuery.SqliteGeneratedCompositeCollectionTemplateTest.CompositeCollectionWhereIf_ExecutesCurrentRowsAcrossShapes` |
+
+`SqlGeneratedCompositeCollectionTemplateBenchmarks` 针对该复合集合热路径比较静态桥接和模板；无数据库 I/O 的本机探针不作为容量门禁。
+
+
+## 独立多值槽复合条件模板增量（待独立复审）
+
+本节记录相对已复审的 163 路径候选新增的有限形状；它尚未提交或成为固定提交的 CI/AOT/容量证据。`Where` / `WhereIf` 的 tuple 值槽支持字符串或值类型直接槽与直接列的标量比较，限定 `AND`、`OR`、`NOT`。每槽 null 形状隔离；不支持的表达式保留桥接或原回退。已支持的单个可选 Join 后也可接根实体多槽 Where。
+
+| 最终生产符号 / 职责 | 直接测试项目、类和方法 |
+| --- | --- |
+| `SqlQueryGenerator.TryTemplateOperation`、`SupportsIndexedTemplate`、`TemplateArguments`：识别直接值槽、生成带索引条件并对旧运行库回退 | `Bing.Data.Sql.Generators.Tests.SqlQueryGeneratorTest.MultiSlotTemplate_UsesCurrentValuesAndReusesMatchingShape`、`MultiSlotTemplate_RequiredWithPromotionAndNullableValue_PreservesSlotOrder`、`MultiSlotTemplate_CachedPredicate_BindsCurrentTuple`、`MultiSlotTemplate_UnsupportedContains_FallsBackToBridge`、`MultiSlotTemplate_OldRuntimeWithoutIndexedConstructor_UsesBridge` |
+| `SqlGeneratedQueryTemplate.Operation`、`Replay`、`ReplayBound`、`State.Add`：求值一次、原调用点绑定、保留转换及异常/重入时序 | `Bing.Data.Sql.Generators.Tests.SqlQueryGeneratorTest.MultiSlotTemplate_ArgumentAndConverterTiming_MatchesCallOrder`；`Bing.Data.Sql.Tests.SqlGeneratedMultiSlotTemplateTest.IndexedSlots_LaterConverterReentersAndFails_RollsBackAndRetries`、`IndexedSlots_ConverterAppliesNestedTemplate_MatchesBridge` |
+| `SqlGeneratedQueryTemplate.State.ArgumentShape`、`TryPrepare`：每个值槽的 null 形状、映射版本及冷/热请求隔离 | `Bing.Data.Sql.Tests.SqlGeneratedMultiSlotTemplateTest.IndexedSlots_CompilePerNullShape_AndBindEachRequest`、`IndexedSlots_MappingVersion_IsolatesAndRestoresShape`；`Bing.Data.Sql.Generators.Tests.SqlQueryGeneratorTest.MultiSlotTemplate_NullPatternsAndDisabledShape_ExecuteInSqlite`、`MultiSlotTemplate_AliasAndConcurrentRequests_AreIsolated`、`MultiSlotTemplate_OptionalJoin_ComposesIndependentShapes` |
+| 生成计划及数据库执行 | `Bing.Data.Sql.Generators.Tests.SqlQueryGeneratorTest.MultiSlotTemplate_NullPatternsAndDisabledShape_ExecuteInSqlite`、`MultiSlotTemplate_OptionalJoin_ComposesIndependentShapes`；`Bing.Dapper.Sqlite.Tests.Integration.SqlQuery.SqliteGeneratedMultiSlotTemplateTest.MultiSlotWhereIf_ExecutesCurrentRowsAcrossHotNullAndDisabledShapes` |
+
+`SqlGeneratedMultiSlotTemplateBenchmarks` 比较两个直接值槽的静态桥接与热模板；本地探针不是容量或性能门禁。更一般的列与列、复合集合、多连接和其他 CTE/Union 自动模板仍未由本增量交付。
+
+## 单个启用可选连接模板增量（待独立复审）
+
+本节记录在已审查的 156 路径提案之后新增的有限形状；该提案及其证据未被覆盖。以下旧候选章节保留原时点的范围描述，启用连接的当前边界以本节为准。本增量尚未提交、独立复审或在固定提交上通过 CI/AOT。
+
+| 最终生产符号 / 职责 | 直接测试项目、类和方法 |
+| --- | --- |
+| `AndCondition.SingleCondition`、`SqlBoundCondition.TryGetJoinColumns`、`JoinClause.TryGetGeneratedTemplateJoin`、`SqlGeneratedJoinIdentity`、`SqlBuilderBase.CanCacheGeneratedTemplate` / `TryGetGeneratedTemplateJoin`：单个结构化等值连接准入和形状区分 | `Bing.Data.Sql.Tests.SqlGeneratedJoinTemplateTest.JoinedShape_BindsEveryRequest_AndSeparatesJoinIdentity`、`JoinedShape_ProviderSqlAndCurrentValues`、`JoinedShape_WhenOnIsCompound_UsesBridge`；`Bing.Data.Sql.Generators.Tests.SqlQueryGeneratorTest.OptionalJoin_EnabledTemplate_ReusesCurrentShapeAndExecutesSqlite`、`OptionalJoin_EnabledSelfJoin_SeparatesAliasesAndReadsSqlite` |
+| `JoinItem.HasSourceFilter`、`JoinClause.GeneratedTemplateConditionIsCurrent`、`SqlBuilderBase.GeneratedTemplateJoinIsCurrent`、`State.IsCurrent`：持有的 On 或来源过滤变化使快照失效 | `Bing.Data.Sql.Tests.SqlGeneratedJoinTemplateTest.JoinedShape_WhenRetainedOnChanges_DiscardsSnapshot`、`JoinedShape_WhenRightSourceIsFiltered_UsesBridgeAndInvalidatesSnapshot` |
+| `SqlGeneratedQueryTemplate.State.Add`：仍在原 Builder 按调用点绑定，原子克隆后的连接需要重新确认，重入不复用过期结构，失败回滚后可重试 | `Bing.Data.Sql.Tests.SqlGeneratedJoinTemplateTest.JoinedShape_BindsEveryRequest_AndSeparatesJoinIdentity`、`JoinedShape_WhenBindingReenters_PreservesNestedMutation`、`JoinedShape_WhenNestedBindingFails_RollsBackAndRetries`；生成器的 `OptionalJoin_EnabledTemplate_ReusesCurrentShapeAndExecutesSqlite` 覆盖别名、映射、失败和后续实参求值顺序 |
+| `SqlGeneratedQueryTemplate.State.TryPrepare`、`ShapeKey`：连接和根、右表映射参与缓存身份，两侧表引用每次校验；连接聚合回退 | `Bing.Data.Sql.Tests.SqlGeneratedJoinTemplateTest.JoinedShape_WhenRootColumnMappingChanges_RecompilesAndRestores`、`JoinedShape_WhenRightColumnMappingChanges_RecompilesAndRestores`、`JoinedShape_WhenRightTableCapabilitiesChange_ValidatesOnEveryUse`、`JoinedShape_WhenRightAggregateIsRequested_UsesBridgeWithoutStaleValidation` |
+| `SqlQueryGenerator.GenerateTemplates`、`SqlGeneratedQueryBridge.Join`、`SqlGeneratedQueryTemplate.Apply`：完整的开启/关闭连接调用链、当前值及生成的读取委托 | `Bing.Data.Sql.Generators.Tests.SqlQueryGeneratorTest.OptionalJoin_EnabledTemplate_ReusesCurrentShapeAndExecutesSqlite`、`OptionalJoin_EnabledSelfJoin_SeparatesAliasesAndReadsSqlite`；`Bing.Dapper.Sqlite.Tests.Integration.SqlQuery.SqliteGeneratedOptionalJoinTemplateTest.EnabledAndDisabledJoin_ExecuteWithCurrentValues` 通过真实 Dapper/SQLite 执行 |
+
+自动模板只覆盖一个可选内连接或左连接、根与右侧直接成员的单个等值 On、一个根实体显式值 Where、可选根实体直接成员投影及 `ToList<TRoot>`。额外连接、复合 On、源预过滤和连接聚合保留原路径。四个 Provider 的 SQL 有完整字符串断言；真实数据库结果目前仅验证 SQLite。热路径的本地定向测量入口为 `SqlGeneratedJoinTemplateBenchmarks`，结果和输入身份见 `artifacts/benchmarks/sql-join-enabled/` 与 `artifacts/ai-tasks/sql-join-enabled/`，不代表容量门禁。
+
+## 上一候选：受限查询模板与绑定修复追溯（2026-11-27）
+
+本节记录相对 `135bf400a68aaed9bbdf2be5f3280c0b66c43ba6` 的本次 SQL 候选。`FIX-003`～`FIX-006` 已按限定范围独立复审关闭；以下测试均为直接行为合同，较早记录若描述修复进行中，以本节为准。正式提交和最终候选 CI 尚未执行。
+
+| 生产符号 / 职责 | 当前行为 | 直接测试项目、类与方法 |
+| --- | --- | --- |
+| `SqlGeneratedQueryTemplate.State.Add` / `SqlLambdaQueryCore` | 转换器重入克隆时保留已绑定条件；修改原 Builder 后不复用过期结构，嵌套失败回滚并可重试 | `Bing.Data.Sql.Tests.SqlGeneratedQueryTemplateTest.Apply_WhenConverterClonesQuery_PreservesWhere`、`Apply_WhenConverterMutatesQuery_DoesNotReuseStaleShape`、`Apply_WhenConverterMutatesOriginalBuilder_DoesNotReuseStaleShape`、`Apply_WhenNestedMutationFails_RollsBackAndCanRetry`；`Bing.Data.Sql.Generators.Tests.SqlQueryGeneratorTest.Template_ReentrantClone_PreservesWhereAndSqliteResults`、`Template_WhereBinding_IsVisibleOnOriginalBuilder` |
+| `SqlGeneratedQueryTemplate.State.Add` / `SqlLambdaQueryCore` | 绑定期间冻结沿用普通桥接的终端与计划时序；已物化操作不重复绑定 | `Bing.Data.Sql.Tests.SqlGeneratedQueryTemplateTest.Apply_WhenConverterFreezesQuery_MatchesBridgeTiming`、`Apply_WhenMaterialized_ShouldNotRepeatBoundOperations`；`Bing.Data.Sql.Generators.Tests.SqlQueryGeneratorTest.Template_WhereFailure_PrecedesTerminalArgument`、`Template_WhereConversion_PrecedesLaterArgument`、`Template_CollectionConversion_IsConsistentAcrossRequests` |
+| `SqlBuilderBase.GeneratedTemplateVersion` / `SqlClauseContext` / 子句 `Clear` | 原 Builder 结构变化或已持有子句清空后使形状失效，Where 和 Select 均覆盖 | `Bing.Data.Sql.Tests.SqlGeneratedQueryTemplateTest.Apply_WhenOriginalBuilderChanges_DoesNotReuseStaleShape`、`Apply_WhenRetainedClauseClearedAfterPreview_DiscardsCachedShape`；`Bing.Data.Sql.Tests.Builders.Clauses.SqlClauseContractTest.QueryClauses_WhenAppendedAndCleared_ShouldPreserveOutputAndResetState` |
+| `ParameterManager.Version` / `SqlGeneratedQueryTemplate.State.TryPrepare` | 参数变更使用当前值；快照复用只持续到参数变化，冻结计划保持冻结值 | `Bing.Data.Sql.Tests.SqlGeneratedQueryTemplateTest.Apply_WhenOriginalParameterChangesAfterPreview_UsesCurrentValue`、`SameQuerySnapshot_ReusesUntilOriginalParametersChange`、`FrozenTemplate_WhenOriginalParameterChanges_PreservesFrozenValue` |
+| `SqlGeneratedQueryTemplate.State.Compile` / `ValidateAggregates` | 聚合命中只校验当前使用的投影或排序，当前 Provider 元数据仍参与校验；热形状逐次绑定而只编译一次结构 | `Bing.Data.Sql.Tests.SqlGeneratedQueryTemplateTest.AggregateShape_WhenReplaced_DoesNotValidateRemovedSourceOnCacheHit`、`AggregateShape_WhenProjectionWasReplaced_ShouldStillValidateSource`、`AggregateShape_WhenOrderUsesAggregate_ShouldValidateSource`、`AggregateShape_WhenResultMetadataDiffers_ShouldValidateCurrentProvider`、`WarmShape_BindsEveryRequest_AndRendersStructureOnce`、`ShapeCache_ShouldHitAndEvict_WithoutRetainingRequestValues` |
+| `SqlQueryGenerator.GenerateTemplates` / `TryTemplateOperation` | 单个可选 Join 关闭后限定的单来源 Where 后缀和可选根实体投影可复用；连接开启回退桥接；同一字符串值的限定复合条件按空值形状区分 | `Bing.Data.Sql.Generators.Tests.SqlQueryGeneratorTest.OptionalJoin_DisabledSuffixWithProjection_ReusesTemplate`、`OptionalJoin_DisabledSuffix_ReusesTemplateAndEnabledPreservesOrder`、`CompositeTemplate_WhenStringValueChanges_ReusesMatchingNullShape` |
+| `SqlQueryGenerator.GenerateFixedCte` / `SqlGeneratedCompositionTemplate` | 仅固定 SQLite 双分支受支持形状；`Where(column, int)` 默认等号保留当前值、完整 SQL 和真实 SQLite 结果 | `Bing.Data.Sql.Generators.Tests.SqlQueryGeneratorTest.AutomaticComposition_DefaultEquality_ReusesLayoutsAndExecutesSqlite`，覆盖 With、Union 和 UnionAll |
+
+上述职责测试包括完整 SQL、当前参数、调用时序和实际 SQLite 结果的断言；它们的工作树测试结果不等同固定提交的 CI。更广的多连接、开启 Join 的一般自动模板、一般复杂复合值及其他 Provider/CTE/Union 自动组合尚未交付。
+
 ## dev_v6 当前生产符号到测试映射
 
 以下表格是 `BING-SQL-QUERY-REFACTOR-20260824-001` 的当前验收映射；后续历史内容仅作为非 Lambda SQL Metadata 背景，不作为当前公开 API 合同读取。当前合同按批准的主版本 Breaking Change 执行：旧泛型 Lambda 类型、起始阶段泛型 Query/Raw/Procedure 和高层重复终结入口不再作为公共路径。
@@ -791,3 +859,12 @@
 | `SqlExecutionBase`、`SqlExecutorBase`、`SqlMultipleQueryResult` 及 `SqlQueryBase` 的列表终结方法 | 复用缓冲列表且保持分页快照、每次调用结果所有权。CRUD 原生发布保留 IL2070/IL2072 错误门槛。 | SQLite 集成的 `SqliteBufferedResultTest`；`Bing.Data.Sql.Aot.CrudOnly` 的六项原生通过标记，其中包括 `CRUD_ONLY_PACKAGE_NATIVE_PASS`。 |
 | `Start-SqlAotPostgreSql` | 只创建受管父目录，由 `initdb` 自行创建数据目录，避免 Windows 上修改预创建目录权限失败。保留原有初始化失败及清理语义。 | `eng/sql-aot/tests/WindowsPostgreSql.Tests.ps1` 的 `Start_LeavesDataDirectoryForInitdbToCreate` 及其余 11 项生命周期测试。 |
 | `Invoke-SqlAotPgTool -ServerStart`、`Start-SqlAotPostgreSql` | 仅后台服务启动通过隐藏的 Windows shell 隔离输出管道；父工具退出后不等待后台进程关闭继承的流，保留启动退出码、超时和 `server.log` 诊断。 | `WindowsPostgreSql.Tests.ps1` 的 `Tool_ServerStart_DoesNotWaitForDescendantInheritedPipes`、`Tool_ServerStart_NonzeroExit_PreservesExitCode`、`Tool_ServerStart_Timeout_TerminatesOwnedProcessTree`；原有参数、非零退出和进程树超时测试继续覆盖普通工具调用。 |
+
+## 多集合显式 tuple 结构模板（2026-11-28）
+
+| 生产符号 | 关键行为 | 直接测试项目与方法 |
+| --- | --- | --- |
+| `SqlQueryGenerator.TryTemplateOperation` / `SupportsIndexedTemplate` | 识别两个及以上直接集合槽的 AND/OR、独立标量及重复槽；集合取反、旧运行库协议和不满足 Join 准入的形状回退。 | `Bing.Data.Sql.Generators.Tests.SqlQueryGeneratorTest.MultiCollectionTemplate_IndependentLengthsWithEqualTotal_AreIsolatedAndReused`、`MultiCollectionTemplate_ThreeIndependentCollections_ReuseTheirShape`、`MultiCollectionTemplate_RepeatedSlot_EnumeratesAtEachOccurrenceInOrder`、`MultiCollectionTemplate_NegatedContains_UsesTemplate`、`MultiCollectionTemplate_OldRuntimeWithoutMultiProtocol_UsesBridge`、`MultiCollectionTemplate_SingleJoinWhereIf_UsesBridgeForEnabledAndDisabledShapes` |
+| `SqlGeneratedQueryBridge.BindPredicate` | 每次 Contains 在原位置枚举并记录绑定参数数；异常或转换重入不能泄漏部分状态。 | `Bing.Data.Sql.Generators.Tests.SqlQueryGeneratorTest.MultiCollectionTemplate_RepeatedSlot_EnumeratesAtEachOccurrenceInOrder`、`MultiCollectionTemplate_SameEnumerableInDifferentSlots_EnumeratesForEachOccurrence`；`Bing.Data.Sql.Tests.SqlGeneratedMultiCollectionTemplateTest.MultipleCollections_SecondEnumerationFailure_RollsBackAndCanRetry`、`MultipleCollections_SecondConverterFailureAndReentry_RollBackAndCanRetry` |
+| `SqlGeneratedQueryTemplate.Operation` 新重载、`CollectionValues`、`State.Add` / `ArgumentShape` | 各次集合展开长度和标量空值决定缓存形状；当前值独立，关闭时不枚举，映射版本、淘汰及并发隔离，请求集合不会被缓存持有。 | `Bing.Data.Sql.Tests.SqlGeneratedMultiCollectionTemplateTest.MultipleCollections_EqualTotalDifferentDistribution_CompileIndependently`、`MultipleCollections_NullEmptyDuplicatesAndDisabled_AreIsolated`、`MultipleCollections_MappingVersion_IsolatesAndRestoresShape`、`MultipleCollections_CacheIsBoundedAndRecompilesEvictedShape`、`MultipleCollections_ConcurrentRequests_KeepValuesSeparate`、`MultipleCollections_CacheDoesNotRetainRequestCollections` |
+| 生成查询及 SQLite 执行 | 完整 SQL、参数顺序与类型和真实 SQLite 当前行。 | `Bing.Data.Sql.Generators.Tests.SqlQueryGeneratorTest.MultiCollectionTemplate_GeneratedPlans_ExecuteCurrentRowsInSqlite`；`Bing.Dapper.Sqlite.Tests.Integration.SqlQuery.SqliteGeneratedMultiCollectionTemplateTest.MultiCollectionWhereIf_ExecutesCurrentRowsAcrossAndOrShapes` |

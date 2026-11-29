@@ -15,6 +15,8 @@ $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot "../..")).Path
 $testRoot = Join-Path $repositoryRoot "framework/tests"
 $results = [IO.Path]::GetFullPath($ResultsDirectory, $repositoryRoot)
 $runDirectory = Join-Path $results ("run-" + [Guid]::NewGuid().ToString("N"))
+$buildDirectory = Join-Path $repositoryRoot ("artifacts/validation/sql-regression/" + (Split-Path -Leaf $runDirectory) + "/build")
+$isolatedOutput = Join-Path $repositoryRoot 'eng/sql-aot/isolated-output.props'
 $dualFrameworkProjects = @(
     "Bing.Data.Sql.Tests"
     "Bing.Data.Sql.CustomProvider.Tests"
@@ -46,6 +48,7 @@ try {
             $caseName = "$project/$framework"
             & dotnet test $file --configuration Release --framework $framework --nologo `
                 -p:UseSharedCompilation=false -m:1 -nr:false `
+                --artifacts-path $buildDirectory "-p:CustomBeforeMicrosoftCommonTargets=$isolatedOutput" `
                 --results-directory $runDirectory --logger "trx;LogFileName=$trxName" @restoreArguments
             if ($LASTEXITCODE -ne 0) {
                 $failures.Add("$caseName (exit $LASTEXITCODE)")

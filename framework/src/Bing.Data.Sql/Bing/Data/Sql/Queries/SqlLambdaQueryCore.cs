@@ -33,7 +33,7 @@ internal sealed partial class SqlLambdaQueryCore : ISqlQueryBuilderAccessor
     /// 克隆当前查询核心及其查询状态。
     /// </summary>
     /// <returns>拥有独立查询状态的查询核心。</returns>
-    internal SqlLambdaQueryCore Clone() { MaterializeTemplate(); return new(_query.Clone()); }
+    internal SqlLambdaQueryCore Clone() { NoteTemplateBindingReentry(); MaterializeTemplate(); return new(_query.Clone()); }
 
     /// <summary>
     /// 获取当前查询使用的 SQL 生成器。
@@ -59,14 +59,22 @@ internal sealed partial class SqlLambdaQueryCore : ISqlQueryBuilderAccessor
     /// <summary>仅完整生成链使用的请求状态，普通查询没有额外状态分配。</summary>
     internal SqlGeneratedQueryTemplate.State TemplateState { get; set; }
 
+    internal ISqlBuilder TemplateBuilder => _query.ReadBuilder;
+
+    private bool _templateBinding;
+    private bool _templateBindingReentered;
+    private int _templateMutationDepth;
+
+    internal void BeginTemplateBinding() { _templateBinding = true; _templateBindingReentered = false; }
+    internal bool EndTemplateBinding() { _templateBinding = false; return _templateBindingReentered; }
+    internal bool TemplateBindingActive => _templateBinding;
+    internal void NoteTemplateBindingReentry() { if (_templateBinding) _templateBindingReentered = true; }
+
     internal void MaterializeTemplate()
     {
         var state = TemplateState;
         if (state == null) return;
-        // 回放只恢复等价的 Builder 表示，不改变冻结 IR；失败时也保留原延迟状态。
-        var builder = _query.ReadBuilder.Clone();
-        state.Replay(SqlQueryRuntimeFactory.CreateLambdaQuery(_query.Executor, builder));
-        _query.MaterializeGeneratedTemplate(builder);
+        // 操作已绑定到原查询，退出模板只需释放结构缓存状态。
         TemplateState = null;
     }
 
@@ -94,6 +102,7 @@ internal sealed partial class SqlLambdaQueryCore : ISqlQueryBuilderAccessor
     /// <returns>当前查询的 SQL 文本。</returns>
     public string ToSql()
     {
+        NoteTemplateBindingReentry();
         if (TemplateState != null && TemplateState.TryPrepare(typeof(void), out var snapshot, out _)) return snapshot.Sql;
         MaterializeTemplate();
         return _query.RenderSql();
@@ -110,7 +119,15 @@ internal sealed partial class SqlLambdaQueryCore : ISqlQueryBuilderAccessor
     /// <param name="change">执行查询修改并生成结果的函数。</param>
     /// <typeparam name="TResult">查询修改操作的结果类型。</typeparam>
     /// <returns>查询修改函数返回的结果。</returns>
-    internal TResult AtomicChange<TResult>(Func<TResult> change) { MaterializeTemplate(); return _query.AtomicChange(change); }
+    internal TResult AtomicChange<TResult>(Func<TResult> change)
+    {
+        MaterializeTemplate();
+        if (!_templateBinding) return _query.AtomicChange(change);
+        if (_templateMutationDepth != 0) NoteTemplateBindingReentry();
+        _templateMutationDepth++;
+        try { return _query.AtomicChange(change); }
+        finally { _templateMutationDepth--; }
+    }
 
     /// <summary>
     /// 同步执行 Lambda 查询并物化结果列表。

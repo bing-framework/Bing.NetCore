@@ -252,14 +252,18 @@ public static class SqlGeneratedQueryBridge
         leftColumn.ToColumn(context);
         rightColumn?.ToColumn(context);
         var leftOperand = new SqlBoundOperand(leftColumn, sources[leftDescription.SourceIndex], null);
+        var collections = value as SqlGeneratedQueryTemplate.CollectionValues;
         var parameterValue = predicate.UsesParameter
-            ? predicate.ParameterIndex < 0 ? value : ((object[])value)[predicate.ParameterIndex]
+            ? predicate.ParameterIndex < 0 ? value : (collections?.Values ?? (object[])value)[predicate.ParameterIndex]
             : predicate.Value;
-        return rightDescription == null
+        var before = collections != null && predicate.Comparison == Operator.In ? context.ParameterManager.Count : -1;
+        var condition = rightDescription == null
             ? new Helper(context).CreateCondition(leftDescription.MemberName, leftOperand,
                 sources[leftDescription.SourceIndex].EntityType, parameterValue, predicate.Comparison)
             : new SqlBoundCondition(context, leftOperand,
                 new SqlBoundOperand(rightColumn, sources[rightDescription.SourceIndex], null), predicate.Comparison);
+        if (before >= 0) collections.Counts[collections.Next++] = context.ParameterManager.Count - before;
+        return condition;
     }
 
     /// <summary>

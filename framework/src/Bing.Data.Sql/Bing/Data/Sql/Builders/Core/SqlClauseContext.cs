@@ -133,6 +133,9 @@ public sealed record SqlClauseContext
     internal void UseOperation(SqlOperationAction action) =>
         (Builder as ISqlOperationStateManager)?.UseOperation(action);
 
+    /// <summary>使依赖当前子句结构的生成模板失效。</summary>
+    internal void MarkGeneratedTemplateChanged() => (Builder as SqlBuilderBase)?.MarkGeneratedTemplateChanged();
+
     /// <summary>
     /// 验证查询操作不会与当前 Builder 状态冲突，但不提交状态转换。
     /// </summary>

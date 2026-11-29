@@ -9,6 +9,7 @@ $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot "../../..")).Path
 $runner = Join-Path $PSScriptRoot "../Invoke-SqlRegressionTests.ps1"
 $results = Join-Path ([IO.Path]::GetFullPath($ResultsDirectory, $repositoryRoot)) ("contract-" + [Guid]::NewGuid().ToString("N"))
 $invocations = [System.Collections.Generic.List[string]]::new()
+$buildContracts = [System.Collections.Generic.List[object]]::new()
 $workflowValues = [ordered]@{
     GITHUB_REPOSITORY = "contract/sql-regression"
     GITHUB_RUN_ID = "run-123"
@@ -24,6 +25,13 @@ function dotnet {
     $name = $args[[Array]::IndexOf($args, "--logger") + 1].Split("=")[-1]
     $caseName = "$project/$framework"
     $invocations.Add($caseName)
+    $artifactsIndex = [Array]::IndexOf($args, '--artifacts-path')
+    $isolatedProps = @($args | Where-Object { $_ -like '-p:CustomBeforeMicrosoftCommonTargets=*' })
+    $buildContracts.Add([pscustomobject]@{
+        case = $caseName
+        artifacts = if ($artifactsIndex -ge 0) { $args[$artifactsIndex + 1] } else { '' }
+        props = $isolatedProps
+    })
 
     $global:LASTEXITCODE = 0
     $executed = 1
@@ -64,6 +72,17 @@ if ($passTrx.Count -ne 22 -or @($invocations | Sort-Object -Unique).Count -ne 22
     throw "应输出 22 份不同测试格的 TRX，SQLite 覆盖双框架，生成器覆盖 .NET 8。"
 }
 Write-Output "PASS SQL 回归执行 22 格并保留 TRX"
+
+$validationRoot = [IO.Path]::GetFullPath((Join-Path $repositoryRoot 'artifacts/validation/sql-regression')) + [IO.Path]::DirectorySeparatorChar
+$expectedProps = '-p:CustomBeforeMicrosoftCommonTargets=' + (Join-Path $repositoryRoot 'eng/sql-aot/isolated-output.props')
+foreach ($contract in $buildContracts) {
+    if (!$contract.artifacts -or
+        ![IO.Path]::GetFullPath($contract.artifacts).StartsWith($validationRoot, [StringComparison]::OrdinalIgnoreCase) -or
+        $contract.props.Count -ne 1 -or $contract.props[0] -ne $expectedProps) {
+        throw "$($contract.case) 必须将完整构建引用图及 XML 文档隔离到本次 validation 目录。"
+    }
+}
+Write-Output 'PASS 回归各格隔离完整构建引用图和 XML 文档'
 
 $passRunDirectory = $passTrx[0].Directory.FullName
 $receiptPath = Join-Path $passRunDirectory "reports.json"

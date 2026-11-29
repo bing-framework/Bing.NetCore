@@ -39,6 +39,9 @@ public class AndCondition : ICondition, ISqlBoundCondition
         _right = SqlConditionSnapshot.Capture(right);
     }
 
+    /// <summary>识别仅包含一个条件的连接包装，不展开一般条件树。</summary>
+    internal ICondition SingleCondition => _left == null ? _right : null;
+
     /// <inheritdoc />
     IEnumerable<SqlProjectionColumn> ISqlBoundCondition.Columns => SqlConditionSnapshot.Columns(_left).Concat(SqlConditionSnapshot.Columns(_right));
 

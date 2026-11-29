@@ -182,6 +182,50 @@ public partial class SqlLambdaQuery : ISqlQueryBuilderAccessor
     private void HavingCore(LambdaExpression expression, IReadOnlyList<TableSource> sources) =>
         _core.HavingCore(expression, sources);
 
+    /// <summary>条件成立时添加内连接，否则保持当前查询。</summary>
+    /// <typeparam name="TLeft">左侧来源实体类型。</typeparam>
+    /// <typeparam name="TRight">右侧来源实体类型。</typeparam>
+    /// <param name="condition">是否添加连接。</param>
+    /// <param name="predicate">双来源连接条件。</param>
+    /// <param name="rightAlias">右侧来源别名。</param>
+    /// <returns>当前查询描述。</returns>
+    public SqlLambdaQuery JoinIf<TLeft, TRight>(bool condition, Expression<Func<TLeft, TRight, bool>> predicate,
+        string rightAlias = null) where TLeft : class where TRight : class =>
+        condition ? Join(predicate, rightAlias) : this;
+
+    /// <summary>条件成立时使用指定来源选项添加内连接。</summary>
+    /// <typeparam name="TLeft">左侧来源实体类型。</typeparam>
+    /// <typeparam name="TRight">右侧来源实体类型。</typeparam>
+    /// <param name="condition">是否添加连接。</param>
+    /// <param name="predicate">双来源连接条件。</param>
+    /// <param name="options">连接来源选项。</param>
+    /// <returns>当前查询描述。</returns>
+    public SqlLambdaQuery JoinIf<TLeft, TRight>(bool condition, Expression<Func<TLeft, TRight, bool>> predicate,
+        SqlJoinOptions options) where TLeft : class where TRight : class =>
+        condition ? Join(predicate, options) : this;
+
+    /// <summary>条件成立时添加左外连接，否则保持当前查询。</summary>
+    /// <typeparam name="TLeft">左侧来源实体类型。</typeparam>
+    /// <typeparam name="TRight">右侧来源实体类型。</typeparam>
+    /// <param name="condition">是否添加连接。</param>
+    /// <param name="predicate">双来源连接条件。</param>
+    /// <param name="rightAlias">右侧来源别名。</param>
+    /// <returns>当前查询描述。</returns>
+    public SqlLambdaQuery LeftJoinIf<TLeft, TRight>(bool condition, Expression<Func<TLeft, TRight, bool>> predicate,
+        string rightAlias = null) where TLeft : class where TRight : class =>
+        condition ? LeftJoin(predicate, rightAlias) : this;
+
+    /// <summary>条件成立时使用指定来源选项添加左外连接。</summary>
+    /// <typeparam name="TLeft">左侧来源实体类型。</typeparam>
+    /// <typeparam name="TRight">右侧来源实体类型。</typeparam>
+    /// <param name="condition">是否添加连接。</param>
+    /// <param name="predicate">双来源连接条件。</param>
+    /// <param name="options">连接来源选项。</param>
+    /// <returns>当前查询描述。</returns>
+    public SqlLambdaQuery LeftJoinIf<TLeft, TRight>(bool condition, Expression<Func<TLeft, TRight, bool>> predicate,
+        SqlJoinOptions options) where TLeft : class where TRight : class =>
+        condition ? LeftJoin(predicate, options) : this;
+
     /// <summary>
     /// 添加内连接。
     /// </summary>

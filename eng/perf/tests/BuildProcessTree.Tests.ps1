@@ -1,5 +1,8 @@
 [CmdletBinding()]
-param([string]$ResultsDirectory = 'output/round135-tests')
+param(
+    [string]$ResultsDirectory = 'artifacts/validation/sql-process-tree-tests',
+    [string]$WorkDirectory = 'artifacts/validation/sql-process-tree-work'
+)
 
 [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -10,14 +13,17 @@ $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot "../../..")).Path
 $helperPath = Join-Path $repositoryRoot "eng/perf/BuildProcessTree.cs"
 $outputDirectory = [System.IO.Path]::GetFullPath($ResultsDirectory, $repositoryRoot)
 New-Item -ItemType Directory -Path $outputDirectory -Force | Out-Null
+$workRoot = [System.IO.Path]::GetFullPath($WorkDirectory, $repositoryRoot)
 
 $runId = [Guid]::NewGuid().ToString("N")
+$workRoot = Join-Path $workRoot $runId
+New-Item -ItemType Directory -Path $workRoot -Force | Out-Null
 $summaryPath = Join-Path $outputDirectory "$runId-BuildProcessTree.Tests.json"
 $runLogPath = Join-Path $outputDirectory "$runId-BuildProcessTree.Tests.log"
 $script:caseResults = [System.Collections.Generic.List[object]]::new()
 $script:measurements = [System.Collections.Generic.List[object]]::new()
-$script:fixturePath = Join-Path $outputDirectory "$runId-BuildProcessTreeFixture.exe"
-$fixtureSourcePath = Join-Path $outputDirectory "$runId-BuildProcessTreeFixture.cs"
+$script:fixturePath = Join-Path $workRoot "$runId-BuildProcessTreeFixture.exe"
+$fixtureSourcePath = Join-Path $workRoot "$runId-BuildProcessTreeFixture.cs"
 $fixtureBuildLogPath = Join-Path $outputDirectory "$runId-BuildProcessTreeFixture-build.log"
 
 function Write-TestSummary {
@@ -29,6 +35,7 @@ function Write-TestSummary {
     $summary = [ordered]@{
         status = $Status
         runId = $runId
+        workDirectory = $workRoot
         tests = @($script:caseResults.ToArray())
         measurements = @($script:measurements.ToArray())
         error = $ErrorMessage
@@ -76,7 +83,7 @@ function Invoke-BuildProcessTree {
     $result = [Bing.Sql.Performance.BuildProcessTree]::Run(
         $script:fixturePath,
         $CommandArguments,
-        $outputDirectory,
+        $workRoot,
         $logPath,
         $TimeoutMilliseconds)
     $script:measurements.Add([ordered]@{
@@ -303,7 +310,7 @@ internal static class BuildProcessTreeFixture
     }
 
     Invoke-TestCase -Name "root-exits-before-grandchild" -Body {
-        $processList = Join-Path $outputDirectory "$runId-tree-processes.txt"
+        $processList = Join-Path $workRoot "$runId-tree-processes.txt"
         $result = Invoke-BuildProcessTree -Name "tree" -CommandArguments ([string[]]@("root-tree", $processList, "650")) -TimeoutMilliseconds 5000
         $processIds = @(Get-Content -LiteralPath $processList -Encoding utf8 | ForEach-Object { [int]$_ })
         Assert-True ($result.ExitCode -eq 0) "Root process exit code was $($result.ExitCode)."
@@ -314,8 +321,8 @@ internal static class BuildProcessTreeFixture
     }
 
     Invoke-TestCase -Name "short-lived-child-commit-accounting" -Body {
-        $processList = Join-Path $outputDirectory "$runId-allocation-processes.txt"
-        $memoryList = Join-Path $outputDirectory "$runId-allocation-memory.txt"
+        $processList = Join-Path $workRoot "$runId-allocation-processes.txt"
+        $memoryList = Join-Path $workRoot "$runId-allocation-memory.txt"
         $allocationBytes = 100663296
         $result = Invoke-BuildProcessTree -Name "allocation" -CommandArguments ([string[]]@(
             "allocate-sequential", $processList, $memoryList, [string]$allocationBytes, "75")) -TimeoutMilliseconds 10000
@@ -341,7 +348,7 @@ internal static class BuildProcessTreeFixture
     }
 
     Invoke-TestCase -Name "timeout-terminates-entire-job" -Body {
-        $processList = Join-Path $outputDirectory "$runId-timeout-processes.txt"
+        $processList = Join-Path $workRoot "$runId-timeout-processes.txt"
         $result = Invoke-BuildProcessTree -Name "timeout" -CommandArguments ([string[]]@("root-tree", $processList, "5000")) -TimeoutMilliseconds 500
         $processIds = @(Get-Content -LiteralPath $processList -Encoding utf8 | ForEach-Object { [int]$_ })
         Assert-True $result.TimedOut "A live descendant outlasted the deadline but TimedOut was false."

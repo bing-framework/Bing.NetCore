@@ -676,6 +676,22 @@ internal class SqlQuery : ISqlQueryOperation, ISqlQueryBuilderAccessor
         return plan;
     }
 
+    /// <summary>使用已绑定的组合快照创建计划，并保留独立的查询派生来源。</summary>
+    internal SqlQueryPlan GetGeneratedCompositionPlan(SqlBuilderExecutionSnapshot snapshot)
+    {
+        SqlBuilderRuntimeBridge.ValidateQueryOperation(_builder.OperationKind);
+        var builder = _builder.Clone();
+        if (((ISqlQueryClauseAccessor)builder).SelectClause is Bing.Data.Sql.Builders.Clauses.SelectClause select)
+            select.ValidateStructure();
+        var ir = SqlQueryIr.Create(snapshot, System.Data.CommandType.Text, builder.Pager);
+        var plan = SqlQueryPlan.Create(ir, _splitOn, builder);
+        _builder = builder;
+        _isFrozen = true;
+        plan.SetContext(QueryContextId, _parentQueryContextId ?? (builder as SqlBuilderBase)?.ParentQueryContextId);
+        plan.SetLifecycleCallbacks(BeginExecution, CompleteExecution);
+        return plan;
+    }
+
     /// <summary>恢复延迟生成链的等价结构，供读取或克隆使用；冻结查询继续保留原 IR 和租约。</summary>
     internal void MaterializeGeneratedTemplate(ISqlBuilder builder)
     {
@@ -750,4 +766,5 @@ internal class SqlQuery : ISqlQueryOperation, ISqlQueryBuilderAccessor
         if (_isFrozen)
             throw new InvalidOperationException("查询已冻结，不能继续修改查询描述。");
     }
+
 }

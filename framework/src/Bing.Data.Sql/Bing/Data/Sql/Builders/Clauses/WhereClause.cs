@@ -869,7 +869,7 @@ public class WhereClause : IWhereClause
     }
 
     /// <inheritdoc />
-    public void Clear() => _condition = null;
+    public void Clear() { Context.MarkGeneratedTemplateChanged(); _condition = null; }
 
     /// <inheritdoc />
     public string ToSql()

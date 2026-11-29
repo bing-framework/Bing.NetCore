@@ -100,6 +100,17 @@ internal sealed class SqlBoundCondition : ISqlBoundCondition
         _right = right;
         _operator = @operator;
     }
+    /// <summary>仅提供两个已绑定来源列之间的等值连接身份。</summary>
+    internal bool TryGetJoinColumns(out SqlProjectionColumn left, out SqlProjectionColumn right)
+    {
+        left = _left?.Column;
+        right = _right?.Column;
+        return _operator == Operator.Equal && left != null && right != null &&
+            _left.Source != null && _right.Source != null &&
+            left.SourceId == _left.Source.SourceId && right.SourceId == _right.Source.SourceId &&
+            left.MemberName != null && right.MemberName != null &&
+            !left.Function.HasValue && !right.Function.HasValue;
+    }
     /// <inheritdoc />
     public IEnumerable<SqlProjectionColumn> Columns => new[] { _left.Column, _right.Column }.Where(column => column != null);
     /// <inheritdoc />

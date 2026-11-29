@@ -655,9 +655,13 @@ Bing.Data.Sql.SqlLambdaQuery.WhereIf<TEntity>(bool condition, System.Linq.Expres
 Bing.Data.Sql.SqlLambdaQuery.Join<TLeft, TRight>(System.Linq.Expressions.Expression<System.Func<TLeft, TRight, bool>> predicate) -> Bing.Data.Sql.SqlLambdaQuery
 Bing.Data.Sql.SqlLambdaQuery.Join<TLeft, TRight>(System.Linq.Expressions.Expression<System.Func<TLeft, TRight, bool>> predicate, string rightAlias) -> Bing.Data.Sql.SqlLambdaQuery
 Bing.Data.Sql.SqlLambdaQuery.Join<TLeft, TRight>(System.Linq.Expressions.Expression<System.Func<TLeft, TRight, bool>> predicate, Bing.Data.Sql.SqlJoinOptions options) -> Bing.Data.Sql.SqlLambdaQuery
+Bing.Data.Sql.SqlLambdaQuery.JoinIf<TLeft, TRight>(bool condition, System.Linq.Expressions.Expression<System.Func<TLeft, TRight, bool>> predicate, string rightAlias = null) -> Bing.Data.Sql.SqlLambdaQuery
+Bing.Data.Sql.SqlLambdaQuery.JoinIf<TLeft, TRight>(bool condition, System.Linq.Expressions.Expression<System.Func<TLeft, TRight, bool>> predicate, Bing.Data.Sql.SqlJoinOptions options) -> Bing.Data.Sql.SqlLambdaQuery
 Bing.Data.Sql.SqlLambdaQuery.LeftJoin<TLeft, TRight>(System.Linq.Expressions.Expression<System.Func<TLeft, TRight, bool>> predicate) -> Bing.Data.Sql.SqlLambdaQuery
 Bing.Data.Sql.SqlLambdaQuery.LeftJoin<TLeft, TRight>(System.Linq.Expressions.Expression<System.Func<TLeft, TRight, bool>> predicate, string rightAlias) -> Bing.Data.Sql.SqlLambdaQuery
 Bing.Data.Sql.SqlLambdaQuery.LeftJoin<TLeft, TRight>(System.Linq.Expressions.Expression<System.Func<TLeft, TRight, bool>> predicate, Bing.Data.Sql.SqlJoinOptions options) -> Bing.Data.Sql.SqlLambdaQuery
+Bing.Data.Sql.SqlLambdaQuery.LeftJoinIf<TLeft, TRight>(bool condition, System.Linq.Expressions.Expression<System.Func<TLeft, TRight, bool>> predicate, string rightAlias = null) -> Bing.Data.Sql.SqlLambdaQuery
+Bing.Data.Sql.SqlLambdaQuery.LeftJoinIf<TLeft, TRight>(bool condition, System.Linq.Expressions.Expression<System.Func<TLeft, TRight, bool>> predicate, Bing.Data.Sql.SqlJoinOptions options) -> Bing.Data.Sql.SqlLambdaQuery
 Bing.Data.Sql.SqlLambdaQuery.RightJoin<TLeft, TRight>(System.Linq.Expressions.Expression<System.Func<TLeft, TRight, bool>> predicate) -> Bing.Data.Sql.SqlLambdaQuery
 Bing.Data.Sql.SqlLambdaQuery.RightJoin<TLeft, TRight>(System.Linq.Expressions.Expression<System.Func<TLeft, TRight, bool>> predicate, string rightAlias) -> Bing.Data.Sql.SqlLambdaQuery
 Bing.Data.Sql.SqlLambdaQuery.RightJoin<TLeft, TRight>(System.Linq.Expressions.Expression<System.Func<TLeft, TRight, bool>> predicate, Bing.Data.Sql.SqlJoinOptions options) -> Bing.Data.Sql.SqlLambdaQuery
@@ -1199,7 +1203,7 @@ Bing.Data.Sql.Mutations.SqlWriteCommand.SqlWriteCommand(string sql, System.Colle
 Bing.Data.Sql.Mutations.SqlWriteCommand.SqlWriteCommand(string sql, System.Collections.Generic.IEnumerable<Bing.Data.Sql.Builders.Params.SqlParam> parameters, Bing.Data.Sql.Builders.ISqlProvider provider, Bing.Data.Sql.Builders.SqlOperationKind operationKind, bool hasReturning) -> void
 Bing.Data.Sql.Builders.Params.SqlParam.IsProviderValue.get -> bool
 Bing.Data.Sql.Builders.Params.SqlParam.IsProviderValue.set -> void
-
+  
 virtual Bing.Data.Sql.Builders.Core.SqlBuilderBase.SupportsMutationCheckpoint.get -> bool
 Bing.Data.Sql.Builders.Params.DefaultFieldValueConverterSelector.UsesDefaultConverter.get -> bool
 Bing.Data.Sql.Metadata.EntityPropertyMetadata.GeneratedReaderSetter.get -> System.Func<object, System.Data.Common.DbDataReader, int, bool>
@@ -1461,9 +1465,18 @@ Bing.Data.Sql.Metadata.EntityModelMetadata.GeneratedMutationShapeSql.get -> Syst
 Bing.Data.Sql.Metadata.EntityModelMetadata.GeneratedMutationShapeSql.init -> void
 
 Bing.Data.Sql.SqlGeneratedQueryTemplate
+Bing.Data.Sql.SqlGeneratedCompositionTemplate
+Bing.Data.Sql.SqlGeneratedCompositionTemplate.SqlGeneratedCompositionTemplate() -> void
+static Bing.Data.Sql.SqlGeneratedCompositionTemplate.ToList(Bing.Data.Sql.SqlFluentQuery source, Bing.Data.Sql.SqlGeneratedCompositionTemplate template) -> System.Collections.Generic.List<long>
+static Bing.Data.Sql.SqlGeneratedCompositionTemplate.ToList(Bing.Data.Sql.SqlFluentQuery source, Bing.Data.Sql.SqlGeneratedCompositionTemplate template, System.Type builderType) -> System.Collections.Generic.List<long>
+static Bing.Data.Sql.SqlGeneratedCompositionTemplate.ToList<TResult>(Bing.Data.Sql.SqlFluentQuery source, Bing.Data.Sql.SqlGeneratedCompositionTemplate template, System.Type builderType) -> System.Collections.Generic.List<TResult>
 Bing.Data.Sql.SqlGeneratedQueryTemplate.Operation
 Bing.Data.Sql.SqlGeneratedQueryTemplate.SqlGeneratedQueryTemplate(Bing.Data.Sql.SqlGeneratedQueryTemplate.Operation[] operations, bool replacesDefaultProjection = false) -> void
 Bing.Data.Sql.SqlGeneratedQueryTemplate.Operation.Operation(System.Action<Bing.Data.Sql.SqlLambdaQuery, object[]> replay, System.Func<object[], object> value = null, System.Func<object[], Bing.Operator> comparison = null, int valueArgument = -1, int conditionArgument = -1) -> void
+Bing.Data.Sql.SqlGeneratedQueryTemplate.Operation.Operation(System.Action<Bing.Data.Sql.SqlLambdaQuery, object[]> replay, System.Func<object[], object> value, System.Func<object[], Bing.Operator> comparison, int valueArgument, int conditionArgument, Bing.Operator[] comparisons) -> void
+Bing.Data.Sql.SqlGeneratedQueryTemplate.Operation.Operation(System.Action<Bing.Data.Sql.SqlLambdaQuery, object[], object> replay, System.Func<object[], object> values, System.Func<object[], Bing.Operator> comparison, int valueArgument, int conditionArgument, Bing.Operator[] comparisons) -> void
+Bing.Data.Sql.SqlGeneratedQueryTemplate.Operation.Operation(System.Action<Bing.Data.Sql.SqlLambdaQuery, object[], object> replay, System.Func<object[], object> values, System.Func<object[], Bing.Operator> comparison, int valueArgument, int conditionArgument, Bing.Operator[] comparisons, bool collectionShape) -> void
+Bing.Data.Sql.SqlGeneratedQueryTemplate.Operation.Operation(System.Action<Bing.Data.Sql.SqlLambdaQuery, object[], object> replay, System.Func<object[], object> values, System.Func<object[], Bing.Operator> comparison, int valueArgument, int conditionArgument, Bing.Operator[] comparisons, bool collectionShape, int collectionOccurrences) -> void
 static Bing.Data.Sql.SqlGeneratedQueryTemplate.Apply(Bing.Data.Sql.SqlLambdaQuery source, Bing.Data.Sql.SqlGeneratedQueryTemplate template, int operationIndex, object[] arguments) -> Bing.Data.Sql.SqlLambdaQuery
 Bing.Data.Sql.ISqlExecutor.ExecuteSqlWithOutput(string sql, System.Collections.Generic.IReadOnlyCollection<Bing.Data.Sql.Builders.Params.SqlParam> parameters, int? timeout = null) -> (int AffectedRows, Bing.Data.Sql.ISqlOutputParameterAccessor OutputParameters)
 Bing.Data.Sql.ISqlExecutor.ExecuteSqlWithOutputAsync(string sql, System.Collections.Generic.IReadOnlyCollection<Bing.Data.Sql.Builders.Params.SqlParam> parameters, int? timeout = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<(int AffectedRows, Bing.Data.Sql.ISqlOutputParameterAccessor OutputParameters)>

@@ -31,6 +31,9 @@ public class ParameterManager : IAdvancedParameterManager
     /// </summary>
     private int _paramIndex;
 
+    /// <summary>参数内容变化版本，用于判断同一查询的绑定快照是否仍可复用。</summary>
+    internal long Version { get; private set; }
+
     #endregion
 
     #region 构造函数
@@ -76,6 +79,7 @@ public class ParameterManager : IAdvancedParameterManager
         _sqlParams.Clear();
         foreach (var parameter in source._sqlParams)
             _sqlParams[parameter.Key] = CloneSqlParam(parameter.Value, parameter.Key, parameter.Value.Value);
+        Version++;
     }
 
     /// <inheritdoc />
@@ -88,6 +92,7 @@ public class ParameterManager : IAdvancedParameterManager
             return;
         _params[name] = parameter.Value;
         _sqlParams[name] = CloneSqlParam(parameter, name, parameter.Value);
+        Version++;
     }
 
     /// <summary>写入由同一方言转换过的参数快照，不再重复转换。</summary>
@@ -100,6 +105,7 @@ public class ParameterManager : IAdvancedParameterManager
         _sqlParams[name] = preserveMetadata
             ? CloneSqlParam(parameter, name, parameter.Value)
             : CreateLegacySqlParam(name, parameter.Value);
+        Version++;
     }
 
     /// <summary>仅在使用同一方言实例时共享已转换参数。</summary>
@@ -112,6 +118,7 @@ public class ParameterManager : IAdvancedParameterManager
         if (!_params.Remove(name))
             return false;
         _sqlParams.Remove(name);
+        Version++;
         // 清理分页后重用可用名称，与 Clear 后重建参数的既有行为一致。
         _paramIndex = 0;
         return true;
@@ -277,6 +284,7 @@ public class ParameterManager : IAdvancedParameterManager
         if (_sqlParams.ContainsKey(parameter.Name))
             _sqlParams.Remove(parameter.Name);
         _sqlParams.Add(parameter.Name, parameter);
+        Version++;
     }
 
     /// <summary>
@@ -408,6 +416,7 @@ public class ParameterManager : IAdvancedParameterManager
         _paramIndex = 0;
         _params.Clear();
         _sqlParams.Clear();
+        Version++;
     }
 
     #endregion

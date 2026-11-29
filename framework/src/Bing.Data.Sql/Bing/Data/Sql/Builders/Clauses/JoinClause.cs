@@ -13,6 +13,10 @@ using Bing.Extensions;
 
 namespace Bing.Data.Sql.Builders.Clauses;
 
+/// <summary>不含请求值的单个等值连接结构身份。</summary>
+internal sealed record SqlGeneratedJoinIdentity(string Kind, SqlTableReference Reference, Type EntityType,
+    string Alias, SqlProjectionColumn Left, SqlProjectionColumn Right);
+
 /// <summary>
 /// 表连接子句
 /// </summary>
@@ -145,6 +149,30 @@ public class JoinClause : IJoinClause, ISqlMultiSourceJoinClause
     /// 获取查询是否包含非实体数据源。
     /// </summary>
     internal bool HasNonEntitySources => _params.Any(item => item.Source?.EntityType == null);
+
+    /// <summary>仅识别内置的单个实体等值连接；其他连接维持普通渲染路径。</summary>
+    internal bool TryGetGeneratedTemplateJoin(string rootSourceId, out SqlGeneratedJoinIdentity identity,
+        out ICondition condition)
+    {
+        identity = null;
+        condition = null;
+        if (_params.Count != 1) return false;
+        var item = _params[0];
+        var source = item.Source;
+        if (item.JoinType is not (JoinKey or LeftJoinKey) || item.HasSourceFilter ||
+            source?.Reference == null || source.EntityType == null ||
+            item.Condition is not AndCondition { SingleCondition: SqlBoundCondition bound } ||
+            !bound.TryGetJoinColumns(out var left, out var right) ||
+            left.SourceId != rootSourceId || right.SourceId != source.SourceId) return false;
+        identity = new SqlGeneratedJoinIdentity(item.JoinType, source.Reference, source.EntityType,
+            source.Alias, left, right);
+        condition = item.Condition;
+        return true;
+    }
+
+    /// <summary>已持有的连接项可直接追加条件，需单独检查条件对象是否变化。</summary>
+    internal bool GeneratedTemplateConditionIsCurrent(ICondition condition) =>
+        _params.Count == 1 && !_params[0].HasSourceFilter && ReferenceEquals(_params[0].Condition, condition);
 
     #endregion
 
@@ -1340,6 +1368,7 @@ public class JoinClause : IJoinClause, ISqlMultiSourceJoinClause
     /// <inheritdoc />
     public void Clear()
     {
+        _context.MarkGeneratedTemplateChanged();
         if (_register is IEntityAliasRegisterLifecycle lifecycle)
         {
             foreach (var alias in _params.Select(item => item.Source?.Alias ?? item.Table?.Alias)

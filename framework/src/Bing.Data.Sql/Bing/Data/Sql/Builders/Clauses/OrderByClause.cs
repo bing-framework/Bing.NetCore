@@ -216,7 +216,7 @@ public partial class OrderByClause : IOrderByClause, ISqlMultiSourceOrderByClaus
     }
 
     /// <inheritdoc />
-    public void Clear() { _items.Clear(); _logicalOrder.Clear(); }
+    public void Clear() { _context.MarkGeneratedTemplateChanged(); _items.Clear(); _logicalOrder.Clear(); }
 
     /// <summary>冻结普通无前缀排序，供分页识别重复排序；其他排序继续由原子句处理。</summary>
     internal string GetFrozenPageOrder()

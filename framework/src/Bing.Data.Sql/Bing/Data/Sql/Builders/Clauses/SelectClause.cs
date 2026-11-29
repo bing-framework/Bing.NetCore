@@ -509,6 +509,7 @@ public partial class SelectClause : ISelectClause, ISqlMultiSourceSelectClause
     /// <inheritdoc />
     public void Clear()
     {
+        _context.MarkGeneratedTemplateChanged();
         _columns.Clear();
         _projection.Clear();
         _exclusions.Clear();

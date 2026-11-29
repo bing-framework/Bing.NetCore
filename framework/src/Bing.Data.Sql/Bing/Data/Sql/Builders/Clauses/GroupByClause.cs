@@ -253,6 +253,7 @@ public partial class GroupByClause : IGroupByClause, ISqlMultiSourceGroupByClaus
     /// <inheritdoc />
     public void Clear()
     {
+        _context.MarkGeneratedTemplateChanged();
         _group.Clear();
         LogicalColumns.Clear();
         _having = null;

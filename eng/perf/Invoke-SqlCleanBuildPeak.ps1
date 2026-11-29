@@ -49,6 +49,7 @@ function New-SqlBuildSnapshot {
         'framework/tests/Bing.Data.Sql.Benchmarks.Models')) {
         Copy-SnapshotDirectory (Join-Path $SourceRoot $relative)
     }
+    Copy-SnapshotInput (Get-Item -LiteralPath (Join-Path $SourceRoot 'eng/sql-aot/isolated-output.props'))
     return [ordered]@{ inputs = $inputs; count = $inputs.Count }
 }
 
@@ -60,6 +61,19 @@ function Get-SqlBenchmarkBinary {
         Where-Object FullName -NotMatch '[\\/](obj|ref|refint)[\\/]')
     if ($binaries.Count -ne 1) { throw 'Expected one benchmark entry assembly in the fresh source tree.' }
     return $binaries[0]
+}
+
+function Get-SqlBenchmarkRuntimeManifest {
+    param([System.IO.FileInfo]$BinaryFile)
+
+    # 覆盖完整运行目录，包含托管依赖、运行配置及子目录中的原生库。
+    $root = $BinaryFile.DirectoryName
+    $files = [ordered]@{}
+    foreach ($file in Get-ChildItem -LiteralPath $root -File -Recurse -Force | Sort-Object FullName) {
+        $relative = [System.IO.Path]::GetRelativePath($root, $file.FullName).Replace('\', '/')
+        $files[$relative] = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+    }
+    return [ordered]@{ root = $root; files = $files; count = $files.Count }
 }
 
 function Invoke-SqlCleanBuildPeak {
@@ -91,8 +105,11 @@ function Invoke-SqlCleanBuildPeak {
         $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $manifestFile -Encoding utf8
         $result.source = [ordered]@{ root = $snapshot; inputCount = $manifest.count; manifest = $manifestFile; clean = $true }
         $project = Join-Path $snapshot 'framework/tests/Bing.Data.Sql.Benchmarks/Bing.Data.Sql.Benchmarks.csproj'
+        $buildDirectory = Join-Path (Split-Path -Parent $snapshot) 'build'
+        $isolatedOutput = Join-Path $snapshot 'eng/sql-aot/isolated-output.props'
         $arguments = @('build', $project, '-c', 'Release', '--disable-build-servers', '-p:UseSharedCompilation=false',
-            '-m:1', '-nr:false', '-p:NuGetAudit=false', '--verbosity', 'minimal')
+            '-m:1', '-nr:false', '-p:NuGetAudit=false', '--verbosity', 'minimal', '--artifacts-path', $buildDirectory,
+            "-p:CustomBeforeMicrosoftCommonTargets=$isolatedOutput")
         if ($RestoreConfigFile) {
             $restoreConfig = (Resolve-Path -LiteralPath $RestoreConfigFile).Path
             $arguments += '-p:RestoreConfigFile=' + $restoreConfig
@@ -113,8 +130,12 @@ function Invoke-SqlCleanBuildPeak {
             $executable, [string[]]$arguments, $snapshot, $result.buildLog, $TimeoutSeconds * 1000)
         if ($result.measurement.TimedOut) { $result.status = 'TIMEOUT' }
         elseif ($result.measurement.ExitCode -eq 0) {
-            $binary = Get-SqlBenchmarkBinary -SourceRoot $snapshot
+            $binary = Get-SqlBenchmarkBinary -SourceRoot $buildDirectory
             $result.binary = [ordered]@{ file = $binary.FullName; sha256 = (Get-FileHash -LiteralPath $binary.FullName -Algorithm SHA256).Hash }
+            $runtime = Get-SqlBenchmarkRuntimeManifest -BinaryFile $binary
+            $runtimeFile = Join-Path $directory 'runtime-manifest.json'
+            $runtime | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $runtimeFile -Encoding utf8
+            $result.runtime = [ordered]@{ root = $runtime.root; manifest = $runtimeFile; count = $runtime.count }
             $result.status = 'PASS'
         }
     }

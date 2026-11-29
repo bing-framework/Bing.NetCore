@@ -19,6 +19,9 @@ public class JoinItem : IJoinOn
     /// <summary>Full Join 来源内部的过滤条件，与 Join On 分开保存。</summary>
     private ICondition _sourceFilter;
 
+    /// <summary>来源预过滤不属于单等值连接模板。</summary>
+    internal bool HasSourceFilter => _sourceFilter != null;
+
     #endregion
 
     #region 属性

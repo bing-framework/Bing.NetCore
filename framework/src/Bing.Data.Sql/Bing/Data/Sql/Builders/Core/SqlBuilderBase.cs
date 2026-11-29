@@ -77,6 +77,15 @@ public abstract partial class SqlBuilderBase : ISqlBuilder, ISqlCommonPartAccess
     /// </summary>
     private IOrderByClause _orderByClause;
 
+    /// <summary>读取已创建的查询子句，不为模板检查创建新的子句。</summary>
+    internal SelectClause ExistingSelectClause => _selectClause as SelectClause;
+    /// <summary>读取已创建的排序子句，不改变 Builder 状态。</summary>
+    internal OrderByClause ExistingOrderByClause => _orderByClause as OrderByClause;
+
+    /// <summary>检测调用方绕过查询对象直接修改 Builder 子句。</summary>
+    internal long GeneratedTemplateVersion { get; private set; }
+    internal void MarkGeneratedTemplateChanged() => GeneratedTemplateVersion++;
+
     /// <summary>是否已添加查询内容。</summary>
     private bool _hasQueryContent;
 
@@ -366,10 +375,10 @@ public abstract partial class SqlBuilderBase : ISqlBuilder, ISqlCommonPartAccess
     private IReadOnlyList<BuilderItem> _cteItemsView;
 
     /// <inheritdoc />
-    public void AddCte(BuilderItem item) => _cteItems.Add(item ?? throw new ArgumentNullException(nameof(item)));
+    public void AddCte(BuilderItem item) { _cteItems.Add(item ?? throw new ArgumentNullException(nameof(item))); MarkGeneratedTemplateChanged(); }
 
     /// <inheritdoc />
-    public void AddUnion(BuilderItem item) => _unionItems.Add(item ?? throw new ArgumentNullException(nameof(item)));
+    public void AddUnion(BuilderItem item) { _unionItems.Add(item ?? throw new ArgumentNullException(nameof(item))); MarkGeneratedTemplateChanged(); }
 
     /// <summary>
     /// 获取或设置Builder 创建时冻结的查询语法能力。
@@ -472,13 +481,31 @@ public abstract partial class SqlBuilderBase : ISqlBuilder, ISqlCommonPartAccess
     /// </summary>
     internal SqlClauseContext QueryClauseContext => CreateClauseContext();
 
-    /// <summary>完整生成链只缓存内置、单来源、尚未配置其他子句的草稿。</summary>
+    /// <summary>取得可安全用于生成模板的单个连接及其当前条件。</summary>
+    internal bool TryGetGeneratedTemplateJoin(out JoinClause join, out SqlGeneratedJoinIdentity identity,
+        out ICondition condition)
+    {
+        join = _joinClause as JoinClause;
+        identity = null;
+        condition = null;
+        return join != null &&
+            (join.GetType().Assembly == typeof(JoinClause).Assembly || join.GetType().Assembly == GetType().Assembly) &&
+            _fromClause is FromClause from && from.Sources.Count == 1 &&
+            join.TryGetGeneratedTemplateJoin(from.Sources[0].SourceId, out identity, out condition);
+    }
+
+    /// <summary>检查创建模板状态时的连接项是否仍属于当前 Builder。</summary>
+    internal bool GeneratedTemplateJoinIsCurrent(JoinClause join, ICondition condition) =>
+        ReferenceEquals(_joinClause, join) && join.GeneratedTemplateConditionIsCurrent(condition);
+
+    /// <summary>完整生成链缓存内置的单来源或单等值连接草稿，其他结构回退。</summary>
     internal bool CanCacheGeneratedTemplate(bool replacesDefaultProjection) => SupportsMutationCheckpoint && ParameterManager is IAdvancedParameterManager &&
         UsesFrameworkParameterManager(ParameterManager) &&
-        (_selectClause == null || replacesDefaultProjection && _selectClause is SelectClause
+        (_selectClause == null || (replacesDefaultProjection || _joinClause != null) && _selectClause is SelectClause
             { ProjectionMode: SqlProjectionMode.DefaultRoot, IsDistinct: false, HasAggregate: false } select &&
             (select.GetType().Assembly == typeof(SelectClause).Assembly || select.GetType().Assembly == GetType().Assembly)) &&
-        _joinClause == null && _whereClause == null && _groupByClause == null && _orderByClause == null &&
+        (_joinClause == null || TryGetGeneratedTemplateJoin(out _, out _, out _)) &&
+        _whereClause == null && _groupByClause == null && _orderByClause == null &&
         _fromClause is FromClause from && (from.GetType().Assembly == typeof(FromClause).Assembly || from.GetType().Assembly == GetType().Assembly) &&
         from.Sources.Count == 1 && from.Sources[0].Reference != null && from.Sources[0].EntityType != null &&
         ParameterManager.GetParams().Count == 0 && _unionItems.Count == 0 && _cteItems.Count == 0 &&
@@ -1770,6 +1797,10 @@ public abstract partial class SqlBuilderBase : ISqlBuilder, ISqlCommonPartAccess
         return ExecutionContext.DatabaseType ?? Provider.DatabaseType;
     }
 
+    /// <summary>使用当前服务和执行上下文验证结构化表引用。</summary>
+    internal void ValidateTableReference(SqlTableReference reference) =>
+        Services.TableReferenceValidator.Validate(reference, ResolveProviderDatabaseType());
+
     /// <summary>
     /// 获取当前类型化 From 的结构化表引用。
     /// </summary>
@@ -1821,6 +1852,7 @@ public abstract partial class SqlBuilderBase : ISqlBuilder, ISqlCommonPartAccess
     /// <inheritdoc />
     public ISqlBuilder Clear()
     {
+        MarkGeneratedTemplateChanged();
         var aliasRegister = new EntityAliasRegister();
         var originalAliasRegister = AliasRegister;
         ISelectClause selectClause;
@@ -1864,6 +1896,7 @@ public abstract partial class SqlBuilderBase : ISqlBuilder, ISqlCommonPartAccess
     /// <inheritdoc />
     public ISqlBuilder ClearSelect()
     {
+        MarkGeneratedTemplateChanged();
         _selectClause = CreateSelectClause();
         return this;
     }
@@ -1890,6 +1923,7 @@ public abstract partial class SqlBuilderBase : ISqlBuilder, ISqlCommonPartAccess
     /// <inheritdoc />
     public ISqlBuilder ClearFrom()
     {
+        MarkGeneratedTemplateChanged();
         var fromClause = CreateFromClause();
         if (_fromClause != null) FromClause.Clear();
         _fromClause = fromClause;
@@ -1899,6 +1933,7 @@ public abstract partial class SqlBuilderBase : ISqlBuilder, ISqlCommonPartAccess
     /// <inheritdoc />
     public ISqlBuilder ClearJoin()
     {
+        MarkGeneratedTemplateChanged();
         var joinClause = CreateJoinClause();
         if (_joinClause != null) JoinClause.Clear();
         _joinClause = joinClause;
@@ -1908,6 +1943,7 @@ public abstract partial class SqlBuilderBase : ISqlBuilder, ISqlCommonPartAccess
     /// <inheritdoc />
     public ISqlBuilder ClearWhere()
     {
+        MarkGeneratedTemplateChanged();
         var whereClause = CreateWhereClause();
         _executionRenderState = null;
         _whereClause = whereClause;
@@ -1917,6 +1953,7 @@ public abstract partial class SqlBuilderBase : ISqlBuilder, ISqlCommonPartAccess
     /// <inheritdoc />
     public ISqlBuilder ClearGroupBy()
     {
+        MarkGeneratedTemplateChanged();
         _groupByClause = CreateGroupByClause();
         return this;
     }
@@ -1924,6 +1961,7 @@ public abstract partial class SqlBuilderBase : ISqlBuilder, ISqlCommonPartAccess
     /// <inheritdoc />
     public ISqlBuilder ClearOrderBy()
     {
+        MarkGeneratedTemplateChanged();
         _orderByClause = CreateOrderByClause();
         return this;
     }
@@ -1931,6 +1969,7 @@ public abstract partial class SqlBuilderBase : ISqlBuilder, ISqlCommonPartAccess
     /// <inheritdoc />
     public ISqlBuilder ClearSqlParams()
     {
+        MarkGeneratedTemplateChanged();
         ParameterManager.Clear();
         FragmentParameterKeys = null;
         return this;
@@ -1939,6 +1978,7 @@ public abstract partial class SqlBuilderBase : ISqlBuilder, ISqlCommonPartAccess
     /// <inheritdoc />
     public ISqlBuilder ClearPageParams()
     {
+        MarkGeneratedTemplateChanged();
         ClearParameters(OffsetParam, LimitParam);
         Pager = new Pager();
         OffsetParam = null;
@@ -1970,6 +2010,7 @@ public abstract partial class SqlBuilderBase : ISqlBuilder, ISqlCommonPartAccess
     /// <inheritdoc />
     public ISqlBuilder ClearUnionBuilders()
     {
+        MarkGeneratedTemplateChanged();
         foreach (var item in _unionItems)
             if (item.Fragment != null) SubqueryParameterNames.Remove(item.Fragment);
         _unionItems.Clear();
@@ -1979,6 +2020,7 @@ public abstract partial class SqlBuilderBase : ISqlBuilder, ISqlCommonPartAccess
     /// <inheritdoc />
     public ISqlBuilder ClearCte()
     {
+        MarkGeneratedTemplateChanged();
         foreach (var item in _cteItems)
             if (item.Fragment != null) SubqueryParameterNames.Remove(item.Fragment);
         _cteItems.Clear();
@@ -2727,6 +2769,7 @@ public abstract partial class SqlBuilderBase : ISqlBuilder, ISqlCommonPartAccess
     private void UseOperation(SqlOperationAction action)
     {
         ValidateOperation(action);
+        MarkGeneratedTemplateChanged();
         _hasQueryContent = true;
     }
 

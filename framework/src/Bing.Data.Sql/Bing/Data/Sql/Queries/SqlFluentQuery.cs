@@ -757,6 +757,9 @@ public sealed class SqlFluentQuery : ISqlQueryOperation, ISqlQueryBuilderAccesso
     /// <returns>当前查询使用的 SQL 生成器。</returns>
     internal ISqlBuilder GetBuilder() => _query.GetBuilder();
 
+    /// <summary>供生成组合路径复用现有查询生命周期。</summary>
+    internal SqlQuery GeneratedCore => _query;
+
     /// <inheritdoc />
     ISqlBuilder ISqlQueryBuilderAccessor.GetSqlBuilder() => _query.GetBuilder();
 

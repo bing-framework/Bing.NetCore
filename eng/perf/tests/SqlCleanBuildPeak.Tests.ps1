@@ -1,5 +1,8 @@
 [CmdletBinding()]
-param([string]$ResultsDirectory = 'artifacts/validation/sql-build-tests')
+param(
+    [string]$ResultsDirectory = 'artifacts/validation/sql-build-tests',
+    [string]$WorkDirectory = 'artifacts/validation/sql-build-tests-work'
+)
 
 [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -8,7 +11,8 @@ $ErrorActionPreference = 'Stop'
 $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
 $resultRoot = [System.IO.Path]::GetFullPath($ResultsDirectory, $repositoryRoot)
 New-Item -ItemType Directory -Path $resultRoot -Force | Out-Null
-$testRoot = Join-Path $resultRoot ('snapshot-' + [Guid]::NewGuid().ToString('N'))
+$workRoot = [System.IO.Path]::GetFullPath($WorkDirectory, $repositoryRoot)
+$testRoot = Join-Path $workRoot ('snapshot-' + [Guid]::NewGuid().ToString('N'))
 $fixture = Join-Path $testRoot 'original'
 New-Item -ItemType Directory -Path $fixture -Force | Out-Null
 $utf8 = [System.Text.UTF8Encoding]::new($false)
@@ -25,6 +29,7 @@ Write-FixtureFile 'LICENSE' 'license fixture'
 Write-FixtureFile '.editorconfig' "root = true`n"
 Write-FixtureFile 'asset/props/test.props' '<Project />'
 Write-FixtureFile 'asset/images/icon.png' 'binary fixture'
+Write-FixtureFile 'eng/sql-aot/isolated-output.props' '<Project><PropertyGroup><DocumentationFile>isolated.xml</DocumentationFile></PropertyGroup></Project>'
 Write-FixtureFile 'framework/src/Sql/Model.cs' '// 中文模型'
 Write-FixtureFile 'framework/src/Sql/Sql.csproj' '<Project />'
 Write-FixtureFile 'framework/src/Generator/Generator.csproj' '<Project />'
@@ -61,7 +66,7 @@ Test-Case 'Snapshot_ContainsRequiredBuildInputs_AndExcludesArtifactsAndOtherTest
     $manifest = New-SqlBuildSnapshot -SourceRoot $fixture -DestinationRoot $destination
     $actual = @($manifest.inputs.Keys | Sort-Object)
     $expected = @('.editorconfig', 'LICENSE', 'asset/images/icon.png', 'asset/props/test.props', 'common.props',
-        'framework/src/Generator/Generator.cs', 'framework/src/Generator/Generator.csproj',
+        'eng/sql-aot/isolated-output.props', 'framework/src/Generator/Generator.cs', 'framework/src/Generator/Generator.csproj',
         'framework/src/Sql/Model.cs', 'framework/src/Sql/Sql.csproj',
         'framework/tests/Bing.Data.Sql.Benchmarks.Models/Bing.Data.Sql.Benchmarks.Models.csproj',
         'framework/tests/Bing.Data.Sql.Benchmarks.Models/ReturningProjectionContext.cs',
@@ -153,6 +158,56 @@ Test-Case 'BuildOutput_SelectsFinalAssembly_AndIgnoresObjAndReferenceCopies' {
     }
     $binary = Get-SqlBenchmarkBinary -SourceRoot $directory
     if ($binary.FullName -ne $expected) { throw 'Selected an intermediate assembly instead of the final output' }
+}
+
+Test-Case 'RuntimeManifest_ContainsAllFilesInFinalOutputDirectory' {
+    $runtimeRoot = Join-Path $testRoot 'runtime-manifest-complete'
+    $runtimeFiles = [ordered]@{
+        'Bing.Data.Sql.Benchmarks.dll' = 'entry assembly'
+        'Bing.Data.Sql.Benchmarks.deps.json' = '{"runtimeTarget":{"name":".NETCoreApp,Version=v8.0"}}'
+        'Bing.Data.Sql.Benchmarks.runtimeconfig.json' = '{"runtimeOptions":{"tfm":"net8.0"}}'
+        'Bing.Data.Sql.dll' = 'dependency assembly'
+        'runtimes/win-x64/native/sqlnative.dll' = 'native dependency'
+    }
+    foreach ($relative in $runtimeFiles.Keys) {
+        $file = Join-Path $runtimeRoot $relative
+        New-Item -ItemType Directory -Path (Split-Path -Parent $file) -Force | Out-Null
+        [System.IO.File]::WriteAllText($file, $runtimeFiles[$relative], $utf8)
+    }
+
+    $binary = Get-Item -LiteralPath (Join-Path $runtimeRoot 'Bing.Data.Sql.Benchmarks.dll')
+    $manifest = Get-SqlBenchmarkRuntimeManifest -BinaryFile $binary
+    $expected = @($runtimeFiles.Keys | Sort-Object)
+    $actual = @($manifest.files.Keys | Sort-Object)
+    if (@(Compare-Object $expected $actual).Count -ne 0) { throw 'Runtime manifest file set differs' }
+    if ($manifest.count -ne $expected.Count) { throw 'Runtime manifest count differs' }
+    if ([System.IO.Path]::GetFullPath($manifest.root) -ne [System.IO.Path]::GetFullPath($runtimeRoot)) {
+        throw 'Runtime manifest root differs from final output directory'
+    }
+    foreach ($relative in $expected) {
+        $expectedHash = (Get-FileHash -LiteralPath (Join-Path $runtimeRoot $relative) -Algorithm SHA256).Hash
+        if ($manifest.files[$relative] -ine $expectedHash) { throw "Runtime manifest hash differs: $relative" }
+    }
+}
+
+Test-Case 'RuntimeManifest_ChangesDependencyHashWhenEntryAssemblyIsUnchanged' {
+    $runtimeRoot = Join-Path $testRoot 'runtime-manifest-dependency-change'
+    New-Item -ItemType Directory -Path $runtimeRoot -Force | Out-Null
+    $binaryFile = Join-Path $runtimeRoot 'Bing.Data.Sql.Benchmarks.dll'
+    $dependencyFile = Join-Path $runtimeRoot 'Bing.Data.Sql.dll'
+    [System.IO.File]::WriteAllText($binaryFile, 'stable entry assembly', $utf8)
+    [System.IO.File]::WriteAllText($dependencyFile, 'dependency version one', $utf8)
+
+    $binary = Get-Item -LiteralPath $binaryFile
+    $first = Get-SqlBenchmarkRuntimeManifest -BinaryFile $binary
+    [System.IO.File]::WriteAllText($dependencyFile, 'dependency version two', $utf8)
+    $second = Get-SqlBenchmarkRuntimeManifest -BinaryFile $binary
+    if ($first.files['Bing.Data.Sql.Benchmarks.dll'] -ine $second.files['Bing.Data.Sql.Benchmarks.dll']) {
+        throw 'Entry assembly hash changed unexpectedly'
+    }
+    if ($first.files['Bing.Data.Sql.dll'] -ieq $second.files['Bing.Data.Sql.dll']) {
+        throw 'Dependency content change did not change its manifest hash'
+    }
 }
 
 $results | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $resultRoot 'snapshot-tests.json') -Encoding utf8

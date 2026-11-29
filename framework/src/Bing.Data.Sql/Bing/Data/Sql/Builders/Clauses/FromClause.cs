@@ -740,6 +740,7 @@ public class FromClause : IFromClause, ISqlMultiSourceFromClause
     /// <inheritdoc />
     public void Clear()
     {
+        _context.MarkGeneratedTemplateChanged();
         ReleaseSourceAliases(Register);
         if (Register != null)
             Register.FromType = null;
