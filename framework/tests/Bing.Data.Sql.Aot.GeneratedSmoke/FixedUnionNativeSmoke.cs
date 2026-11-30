@@ -24,10 +24,20 @@ internal static class FixedUnionNativeSmoke
                 var rows = all ? UnionAll(executor, left, right) : Union(executor, left, right);
                 var plan = executor.Plan;
                 var shared = left == right;
-                var expectedSql = "Select `s`.`Id` \r\nFrom `items` As `s` \r\nWhere `s`.`Id`>=@_p_0 \r\n" +
-                    (all ? "Union All" : "Union") + " \r\nSelect `s`.`Id` \r\nFrom `items` As `s` \r\nWhere `s`.`Id`>=" +
-                    (shared ? "@_p_0" : "@_p_1");
-                Check(plan.CommandText == expectedSql, "完整 SQL");
+                var otherNewline = Environment.NewLine == "\n" ? "\r\n" : "\n";
+                foreach (var newline in new[] { Environment.NewLine, otherNewline })
+                {
+                    var actualSql = newline == Environment.NewLine
+                        ? plan.CommandText
+                        : plan.CommandText.Replace(Environment.NewLine, newline);
+                    var expectedSql = $"Select `s`.`Id` {newline}From `items` As `s` {newline}Where `s`.`Id`>=@_p_0 {newline}" +
+                        (all ? "Union All" : "Union") + $" {newline}Select `s`.`Id` {newline}From `items` As `s` {newline}Where `s`.`Id`>=" +
+                        (shared ? "@_p_0" : "@_p_1");
+                    if (actualSql != expectedSql)
+                        throw new InvalidOperationException("固定 Union Native 冒烟失败：完整 SQL; expected=" +
+                            expectedSql.Replace("\r", "\\r").Replace("\n", "\\n") +
+                            "; actual=" + actualSql.Replace("\r", "\\r").Replace("\n", "\\n"));
+                }
                 var parameters = ((IEnumerable<SqlParam>)plan.Parameters).ToArray();
                 Check(parameters.Length == (shared ? 1 : 2) && Equals(parameters[0].Value, left) &&
                     (shared || Equals(parameters[1].Value, right)), "当前参数");

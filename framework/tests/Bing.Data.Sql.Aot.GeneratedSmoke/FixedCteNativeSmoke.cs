@@ -26,9 +26,9 @@ internal static class FixedCteNativeSmoke
             var rows = Execute(executor, inner, outer);
             var plan = executor.Plan;
             var shared = inner == outer;
-            var expectedSql = "With Recursive `selected` \r\nAs (Select `s`.`Id` \r\nFrom `items` As `s` \r\nWhere `s`.`Id`>=" +
-                (shared ? "@_p_0" : "@_p_1") + ")\r\nSelect `s`.`Id` \r\nFrom `selected` As `s` \r\nWhere `s`.`Id`>=@_p_0";
-            Check(plan.CommandText == expectedSql, "完整 SQL");
+            CheckSql(plan.CommandText, shared, Environment.NewLine);
+            var otherNewline = Environment.NewLine == "\n" ? "\r\n" : "\n";
+            CheckSql(plan.CommandText.Replace(Environment.NewLine, otherNewline), shared, otherNewline);
             var parameters = ((IEnumerable<SqlParam>)plan.Parameters).ToArray();
             Check(parameters.Length == (shared ? 1 : 2) && parameters[0].Name == "@_p_0" &&
                 Equals(parameters[0].Value, outer) && (shared ||
@@ -41,6 +41,18 @@ internal static class FixedCteNativeSmoke
         Check(!ReferenceEquals(sharedSql, separateSql), "不同参数布局");
         Console.WriteLine("FIXED_CTE_TEMPLATE_NATIVE_PASS");
     }
+
+    private static void CheckSql(string actualSql, bool shared, string newline)
+    {
+        var expectedSql = $"With Recursive `selected` {newline}As (Select `s`.`Id` {newline}" +
+            $"From `items` As `s` {newline}Where `s`.`Id`>=" +
+            (shared ? "@_p_0" : "@_p_1") + $"){newline}Select `s`.`Id` {newline}" +
+            $"From `selected` As `s` {newline}Where `s`.`Id`>=@_p_0";
+        if (actualSql != expectedSql)
+            throw new InvalidOperationException("固定 CTE Native 冒烟失败：完整 SQL; expected=" + Visible(expectedSql) + "; actual=" + Visible(actualSql));
+    }
+
+    private static string Visible(string sql) => sql.Replace("\r", "\\r").Replace("\n", "\\n");
 
     private static List<long> Execute(ISqlQueryPlanExecutor executor, int inner, int outer) =>
         SqlQueryRuntimeFactory.CreateQuery(executor, new SqliteBuilder())
