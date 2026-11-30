@@ -139,6 +139,9 @@ public sealed class SqlQueryPlan
         ? _queryIr.Snapshot.CreateParameterSnapshot()
         : SnapshotParameters(_parameters);
 
+    // 映射源本就按引用保存；内部检查时避免复制无关的结构化参数。
+    internal ISqlParameterMap ParameterMap => _parameters as ISqlParameterMap;
+
     /// <summary>
     /// 获取 Dapper 多映射使用的分段列名称。
     /// </summary>

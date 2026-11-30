@@ -2,6 +2,8 @@
 
 [![NuGet](https://img.shields.io/nuget/v/Bing.Data.Sql.Generators.svg)](https://www.nuget.org/packages/Bing.Data.Sql.Generators/)
 
+固定候选 `ef35147b2c67de8912c5396fe8b5164c8bdd007e` 的 push run `46331892657` / attempt `1` 已通过 Native 24/24（SQLite 16 和四类外部 Provider 的双 x64 共 8 格）、SQL 22 份 TRX（11259 Passed、2 NotExecuted），四份 win-x64 SQLite 工件已同身份重放。四条 `planned` 是可选占位而非待跑门禁；具体覆盖不超出各格声明。见CI 核验（本机证据 `artifacts/ai-tasks/sql-rc176-fix-execution/artifact-verification.json`）、重放（本机证据 `artifacts/ai-tasks/sql-rc176-fix-execution/local-replay/summary.json`）、矩阵核查（本机证据 `artifacts/ai-tasks/sql-matrix-remaining/README.md`）。固定候选构建 Job 峰值 395.090 MiB / 16.674 秒通过；R02 C1/C8 通过、C16 吞吐未达下限而失败，C32/C64 未运行，纯池排队未验证；后续共享增量不包含在这些结果中。详见构建（本机证据 `artifacts/ai-tasks/sql-build-peak/formal-verification.json`）和容量（本机证据 `artifacts/ai-tasks/sql-resource-stage4/README.md`）证据。
+
 Bing SQL 的 Roslyn 增量生成器，提供独立模型上下文与可选 Lambda 调用点生成。生成内容包括 CLR 结构、直接属性访问，以及满足静态标识符约束时的五类 Provider 默认单实体 CRUD 和生成键 Insert SQL。单行写入及多行 Insert 的多列筛选由生成的固定片段组成 SQL；运行时映射覆盖、表路由和其他未生成形状继续使用 Provider 渲染器；租户表名、运行时 Schema、参数值和实际 Reader 列序号由执行时输入确定。
 
 包通过 `analyzers/dotnet/cs` 加载，buildTransitive props 向编译器传递 `BingSqlAotStrict/PublishAot`。严格配置关闭运行库反射回退特性开关，运行时使用 `SqlExecutionMode.GeneratedOnly`；普通 JIT 可选择 Compatible 或 GeneratedPreferred。基础模型、Raw SQL 和 CRUD 不依赖拦截器。
@@ -26,7 +28,7 @@ services.AddSqlGeneratedModels(ApplicationSqlModels.CreateModels());
 
 批量删除沿用 `commands.DeleteCombined(rows)`。生成器为 SQLite、MySQL、PostgreSQL、SQL Server、Oracle 固定表名、条件列和参数前缀，运行时按行数追加槽位并直接创建冻结命令。单主键且没有并发列时使用 `IN`；复合键或存在并发列时使用逐实体的 `(键条件 And 并发条件) Or (...)`，支持 Auto 和显式 `CompositePredicate`。每行先绑定全部键、再绑定并发列；`Original` 覆盖对应并发值，重复实体及条件保持原顺序。每个参数只转换一次，参数上限先于 SQL 展开和 Getter 检查；不会构造逐条件 Builder 或反射读取属性。
 
-有并发令牌的批次通过 `executor.DeleteBatch` / `DeleteBatchAsync` 执行，由批次入口按实体数检查受影响行数；`ExecuteWrite` 的 `ValidateAffectedRows` 仍是恰好一行的独立命令合同。单行批次、单主键无并发列的显式配对策略、最终映射覆盖、自定义服务和数据边界保留原 Builder 路径。没有增加 API、任意行数缓存或可变共享参数。五类 Provider 的完整 SQL 有单元覆盖；本机严格 Native 覆盖真实生成模型的 SQLite/Windows x64 执行，其余平台需当前候选矩阵验收。
+有并发令牌的批次通过 `executor.DeleteBatch` / `DeleteBatchAsync` 执行，由批次入口按实体数检查受影响行数；`ExecuteWrite` 的 `ValidateAffectedRows` 仍是恰好一行的独立命令合同。单行批次、单主键无并发列的显式配对策略、最终映射覆盖、自定义服务和数据边界保留原 Builder 路径。没有增加 API、任意行数缓存或可变共享参数。五类 Provider 的完整 SQL 有单元覆盖；固定候选已通过声明的 SQLite 四平台格和四类外部 Provider 双 x64 格；各格只覆盖矩阵列出的具体形状，不表示五库全部批量删除形状均已原生验收。
 
 实体 `InsertReturning`、`UpdateReturning`、`DeleteReturning` 使用完整生成 SQL：`[SqlModel]` 为 SQLite、PostgreSQL、SQL Server 输出默认写列对应的 SQL 常量，返回所有映射列并按 CLR 属性名设置别名，包含 Identity 和 Computed 列。SQL Server 使用 `OUTPUT Inserted/Deleted`；其他两个 Provider 使用末尾 `Returning`。已有静态 Schema、最终映射与默认服务检查继续生效；筛选写列的单行 Insert/Update 使用下述生成片段，动态映射、数据边界、自定义服务和不受支持的形状走现有渲染器。MySQL/Oracle 的结果集式 Returning 仍明确拒绝，Oracle 输出参数功能独立保留。命令通过已有 `ExecuteReturning<TEntity>` 或异步入口读取实体，不构造 Expression、编译 Lambda 或新增投影层。生成器仅在引用运行库存在 `GeneratedMutationReturningSql` 合同时赋值；该能力参与增量输入比较。
 
@@ -84,9 +86,9 @@ var orders = query.From<Order>("o")
     .ToList<Order>();
 ```
 
-自动结构模板识别由直接列与 tuple 直接值槽的标量比较组成的 `AND`、`OR`、`NOT`。槽类型限于字符串或值类型，支持已有生成器识别的内置转换；每槽按空值形状隔离，参数在原调用点按出现顺序绑定当前值。单个受支持的可选 Join 后的根实体 `Where` 也可使用该形状。复合集合还支持一个集合 `Contains` 与独立标量比较，以及两个或更多集合 `Contains` 通过 `AND`/`OR` 组合、可再混合直接标量槽；集合槽限定非 byte 数组、`List<T>` 或 `IEnumerable<T>`。例如 `.WhereIf<Order, (IEnumerable<int> groups, IEnumerable<int> ids, string name)>(enabled, (groups, ids, name), (o, v) => v.groups.Contains(o.GroupId) && v.ids.Contains(o.Id) && o.Name == v.name, "o")`。每次按表达式出现顺序绑定当前集合和标量，每次集合出现的实际展开参数数及各槽 null 形状参与有界缓存身份；同槽重复出现仍按原桥接顺序各自枚举。空集合、null 元素、重复值、异常和参数顺序遵循原桥接合同。复合条件整体取反、与标量取反混合、字符串 `Contains` 和其他未识别的条件继续使用原生成桥接或既有回退；旧运行库缺少相应协议时也保留桥接。Join 后 `WhereIf` 的组合不满足现有 Join 模板准入，沿用桥接。
+自动结构模板识别由直接列与 tuple 直接值槽的标量比较组成的 `AND`、`OR`、`NOT`。槽类型限于字符串或值类型，支持已有生成器识别的内置转换；每槽按空值形状隔离，参数在原调用点按出现顺序绑定当前值。单个受支持的可选 Join 后的根实体 `Where` 也可使用该形状。复合集合还支持一个集合 `Contains` 与独立标量比较，以及两个或更多集合 `Contains` 通过 `AND`/`OR` 组合、可再混合直接标量槽；集合槽限定非 byte 数组、`List<T>` 或 `IEnumerable<T>`。例如 `.WhereIf<Order, (IEnumerable<int> groups, IEnumerable<int> ids, string name)>(enabled, (groups, ids, name), (o, v) => v.groups.Contains(o.GroupId) && v.ids.Contains(o.Id) && o.Name == v.name, "o")`。每次按表达式出现顺序绑定当前集合和标量，每次集合出现的实际展开参数数及各槽 null 形状参与有界缓存身份；同槽重复出现仍按原桥接顺序各自枚举。空集合、null 元素、重复值、异常和参数顺序遵循原桥接合同。外层整体取反仅支持恰好两个直接集合 `Contains` 以 `AND` 或 `OR` 组合；更深组合、组内标量条件、与标量取反混合、字符串 `Contains` 和其他未识别的条件继续使用原生成桥接或既有回退；旧运行库缺少相应协议时也保留桥接。Join 后的 `WhereIf` 仅以下述直接单值比较形状进入模板。
 
-显式 tuple 中允许集合 `Contains` 叶子直接单层或多层取反，例如 `!v.ids.Contains(o.Id)`，可与上述支持的其他集合和标量通过 `AND`/`OR` 组合；单个取反集合也可独立使用。生成 SQL 保持 `Not (… In (…))` 包装，空集合为 `Not (1 = 0)`；包含 null 元素时保留 SQL 三值逻辑。
+显式 tuple 中允许集合 `Contains` 叶子直接单层或多层取反，例如 `!v.ids.Contains(o.Id)`，可与上述支持的其他集合和标量通过 `AND`/`OR` 组合；单个取反集合也可独立使用。生成 SQL 保持 `Not (… In (…))` 包装，空集合为 `Not (1 = 0)`；包含 null 元素时保留 SQL 三值逻辑。 两个集合条件整体取反例如 `.WhereIf<Order, (IEnumerable<int> ids, IEnumerable<int> groups)>(enabled, (ids, groups), (o, v) => !(v.ids.Contains(o.Id) || v.groups.Contains(o.GroupId)), "o")`；SQL 保留外层 `Not` 及桥接的 `OR` 括号，不改写为 `NOT IN`。
 
 生成器在同一编译中识别非泛型类型的静态只读 Lambda 字段，生成支持范围内的查询条件；允许声明与调用位于不同文件。字段所在类型不能有显式静态构造函数，避免用声明处表达式覆盖之后改写的值。字段在类型初始化时可能暂为 null，仍按原调用处理。显式值每次调用重新绑定，关闭条件时不绑定该条件；字段本身仍按 C# 实参求值规则读取。完整、独占的单来源链只需包含可分析的 `Where` 或 `WhereIf`，即可将支持的单参数条件、双参数中单列与原样显式值的直接比较，以及显式集合的单列 `Contains` 接入查询模板。共享查询、未知操作以及未支持的转换和复合条件仍沿用既有桥接或兼容路径。
 
@@ -100,7 +102,17 @@ var orders = query.From<Order>("o")
     .ToList<Order>();
 ```
 
-`LeftJoinIf` 同样适用。自动模板限于完整独占链中的一个可选连接：启用时 On 为根来源与右来源两个直接成员的单个等值比较，后接一个根实体显式值 Where，可选一个根实体直接成员 Select，终端为 `ToList<TRoot>`。左右别名和映射属于形状，每次仍在原调用点执行连接并绑定当前参数；开启和关闭分别使用对应结构。多连接、复合 On、源预过滤、连接聚合及其他未识别形状保留已有路径；不因此改变严格模式的其他支持范围。
+同一位置也可使用条件过滤，例如：
+
+```csharp
+var orders = query.From<Order>("o")
+    .LeftJoinIf<Order, OrderLine>(includeLines, (o, line) => o.Id == line.OrderId,
+        new SqlJoinOptions { LeftAlias = "o", RightAlias = "line" })
+    .WhereIf<Order, int>(filterOrder, orderId, (o, value) => o.Id >= value, "o")
+    .ToList<Order>();
+```
+
+自动模板限于完整独占链中的一个可选连接：启用时 On 为根来源与右来源两个直接成员的单个等值比较，后接一个根实体显式值 `Where`，或内联 Lambda 中直接成员与单个显式值的 `WhereIf` 比较（`==`、`!=`、`>`、`>=`、`<`、`<=`，值可在左侧），可选一个根实体直接成员 `Select`，终端为 `ToList<TRoot>`。左右别名和映射属于形状，每次仍在原调用点执行连接并绑定当前参数；连接与过滤各自开启和关闭分别使用对应结构，空值形状仍由原模板协议处理。Join 后静态谓词字段、复合 `WhereIf`、多连接、复合 On、源预过滤、连接聚合及其他未识别形状保留已有路径；不因此改变严格模式的其他支持范围。
 
 只有必选条件时也可以沿用相同 API：
 
@@ -136,6 +148,18 @@ var rows = query.From<Order>("o")
 ```
 
 不符合完整链规则的形状使用逐调用生成桥接或既有回退。字段的表达式树在类型初始化时构造一次；内联 Lambda 仍由调用方逐次构造表达式树。匿名对象表达式的初始化仍可能产生 IL2026，生成路径不代表整个依赖图零反射。其他表达式字段形式、跨程序集声明和不支持的条件维持既有严格诊断或兼容回退。是否改善端到端吞吐需要在实际负载下测量。
+
+固定 SQLite 字符串查询链还支持在 `Union` / `UnionAll` 后、`ToList<TResult>()` 前追加一次常量字符串排序，例如：
+
+```csharp
+SqlQueryRuntimeFactory.CreateQuery(executor, new SqliteBuilder())
+    .Select("s.Id").From("items", "s").Where("s.Id", left, Bing.Operator.GreaterEqual)
+    .UnionAll(SqlQueryRuntimeFactory.CreateQuery(executor, new SqliteBuilder())
+        .Select("s.Id").From("items", "s").Where("s.Id", right, Bing.Operator.GreaterEqual))
+    .OrderBy("Id Desc").ToList<long>();
+```
+
+两条链仍须符合原固定组合准入：独占的默认 SQLite Builder、常量 Select/From/Where 字符串和各一个 int 条件。排序仅接受一个位置参数且为编译期常量字符串；动态或具名排序、多次排序、CTE 末尾排序和其他未识别形状保持原桥接。共享和独立参数布局沿用既有规则，逐次绑定当前值。工作区增量的红绿与 SQLite 验证见排序组合证据（本机证据 `artifacts/ai-tasks/sql-ordered-union/README.md`），尚待独立审查和外部矩阵验收。
 
 Dapper 全局 TypeHandler 需显式 `SqlTypeHandlerAdapter<T>` 适配；JSON 需静态转换器和生成 JSON 类型信息。NULL/缺列保留属性初始值，不自动开启严格 NULL 规则。完整合同、包消费矩阵与迁移见 [读写分离与 AOT](../../../docs/migrations/sqlquery-command-aot.md)。
 

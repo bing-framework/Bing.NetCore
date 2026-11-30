@@ -44,6 +44,7 @@ try
     services.AddUnitOfWorkScopes();
     services.ConfigureSqlMetadata(options => options.ExecutionMode = SqlExecutionMode.GeneratedOnly);
     services.AddSqlGeneratedModels(GeneratedModels.CreateModels());
+    StrictReflectionNativeSmoke.Register(services);
     services.AddSqlDataSource("default", DatabaseType.Sqlite, "Data Source=" + path);
     services.AddSqliteProvider();
     services.AddEntityKeyPolicies(keys => keys.ForGenerated<IdentityRow, long>(nameof(IdentityRow.Id),
@@ -69,7 +70,9 @@ try
         Check(writer.Update(new Row { Id = 1, Name = "updated", Version = 2 },
             new SqlUpdateOptions<Row>().Original(row => row.Version, 1)) == 1, "original concurrency value");
     }
+    StrictReflectionNativeSmoke.Run(queries, scope.ServiceProvider);
     CompositeOptionalJoinNativeSmoke.Run(queries, executors);
+    NegatedGroupNativeSmoke.Run(queries);
     FixedCteNativeSmoke.Run();
     FixedUnionNativeSmoke.Run();
     FixedCompositionGenericNativeSmoke.Run(queries);

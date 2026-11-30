@@ -389,7 +389,14 @@ public abstract partial class SqlQueryBase : SqlExecutionBase, ISqlQuery, ISqlQu
     {
         if (plan == null)
             throw new ArgumentNullException(nameof(plan));
-        var snapshot = SqlBuilderRuntimeBridge.CreateExecutionSnapshot(plan, Logger.IsEnabled(LogLevel.Trace));
+        var snapshotPlan = plan;
+        if (plan.ParameterMap is { } map && ExecutionMode == SqlExecutionMode.GeneratedOnly)
+        {
+            var staticMap = DefaultSqlParameterBinder.SnapshotGeneratedMap(map,
+                ServiceProvider.GetService<IEntityModelMetadataProvider>());
+            snapshotPlan = SqlQueryPlan.Create(plan.CommandText, staticMap, plan.SplitOn, plan.CommandType);
+        }
+        var snapshot = SqlBuilderRuntimeBridge.CreateExecutionSnapshot(snapshotPlan, Logger.IsEnabled(LogLevel.Trace));
         // 公开 Parameters 为了保持冻结语义会返回深拷贝；本次执行只取一次，避免同一快照重复复制。
         var parameters = snapshot.Parameters;
         return new SqlPreparedCommand(snapshot.Sql, parameters,

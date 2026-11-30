@@ -43,6 +43,27 @@ public sealed class SqliteGeneratedMultiCollectionTemplateTest
         }, true);
     }
 
+    private static SqlGeneratedQueryTemplate CreateNegatedGroupTemplate(bool or)
+    {
+        var groups = SqlGeneratedPredicate.CompareParameter(Group, Operator.In, 0);
+        var others = SqlGeneratedPredicate.CompareParameter(Other, Operator.In, 1);
+        var predicate = SqlGeneratedPredicate.Not(or ? SqlGeneratedPredicate.Or(groups, others) :
+            SqlGeneratedPredicate.And(groups, others));
+        return new SqlGeneratedQueryTemplate(new[]
+        {
+            new SqlGeneratedQueryTemplate.Operation((query, args, values) =>
+            {
+                if ((bool)args[0]) SqlGeneratedQueryBridge.WherePredicate(query, Types, Names, Names, predicate, values);
+            }, args =>
+            {
+                var tuple = ((IEnumerable<int?> groups, IEnumerable<int?> others))args[1];
+                return new object[] { tuple.groups, tuple.others };
+            }, _ => Operator.In, 1, 0, new[] { Operator.In, Operator.In }, true, 2),
+            new SqlGeneratedQueryTemplate.Operation((query, args) =>
+                SqlGeneratedQueryBridge.Project(query, "Select", Types, Names, Names, new[] { Id }))
+        }, true);
+    }
+
     [Fact]
     public void MultiCollectionWhereIf_ExecutesCurrentRowsAcrossAndOrShapes()
     {
@@ -155,6 +176,62 @@ public sealed class SqliteGeneratedMultiCollectionTemplateTest
         Assert.Equal(new[] { 4 }, empty.Ids);
         Assert.Equal(new[] { 4 }, nullCollection.Ids);
         Assert.Empty(containsNull.Ids);
+        Assert.Equal(new[] { 1, 2, 3, 4 }, disabled.Ids);
+    }
+
+    [Fact]
+    public void NegatedGroup_ExecutesAndOrWithCurrentValuesThroughSqliteQuery()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSqlCore();
+        services.AddSqliteProvider();
+        using var host = services.BuildServiceProvider();
+        using var connection = new SqliteConnection("Data Source=:memory:");
+        connection.Open();
+        using (var setup = connection.CreateCommand())
+        {
+            setup.CommandText = "CREATE TABLE MultiItems (Id INTEGER, GroupId INTEGER, OtherGroup INTEGER, Name TEXT); " +
+                "INSERT INTO MultiItems VALUES (1,1,2,'alice'), (2,2,1,'bob'), (3,NULL,1,NULL), (4,3,1,'alice');";
+            setup.ExecuteNonQuery();
+        }
+        var and = CreateNegatedGroupTemplate(false);
+        var or = CreateNegatedGroupTemplate(true);
+        (string Sql, int[] Ids) Run(SqlGeneratedQueryTemplate template, bool enabled,
+            IEnumerable<int?> groups, IEnumerable<int?> others)
+        {
+            using var executor = new SqliteSqlQuery(host, new SqlOptions<SqliteSqlQuery> { DatabaseType = DatabaseType.Sqlite });
+            SqlQueryRuntimeBinding.BindExternalConnection(executor, connection, SqlConnectionSource.External);
+            var query = executor.From<Row>("r");
+            SqlGeneratedQueryTemplate.Apply(query, template, 0, new object[] { enabled, (groups, others) });
+            SqlGeneratedQueryTemplate.Apply(query, template, 1, Array.Empty<object>());
+            var sql = query.ToSql();
+            Assert.Equal(sql, query.ToSql());
+            var rows = SqlGeneratedExecution.ToList(query, row =>
+            {
+                if (!row.TryGetOrdinal(nameof(Row.Id), out var ordinal)) throw new InvalidOperationException("Id not projected");
+                return new Row { Id = Convert.ToInt32(row.Reader.GetValue(ordinal)) };
+            }, SqlGeneratedExecution.BindParameters, null);
+            return (sql, rows.Select(row => row.Id).ToArray());
+        }
+        var first = Run(and, true, new int?[] { 1 }, new int?[] { 2 });
+        var warm = Run(and, true, new int?[] { 2 }, new int?[] { 1 });
+        var disjunction = Run(or, true, new int?[] { 1 }, new int?[] { 2 });
+        var empty = Run(and, true, Array.Empty<int?>(), new int?[] { 1 });
+        var nullItem = Run(or, true, new int?[] { 1, null }, new int?[] { 2 });
+        var disabled = Run(and, false, null, null);
+        const string prefix = "Select `r`.`Id` \r\nFrom `MultiItems` As `r`";
+        Assert.Equal(prefix + " \r\nWhere Not (`r`.`GroupId` In (@_p_0) And `r`.`OtherGroup` In (@_p_1))", first.Sql);
+        Assert.Same(first.Sql, warm.Sql);
+        Assert.Equal(prefix + " \r\nWhere Not ((`r`.`GroupId` In (@_p_0) Or `r`.`OtherGroup` In (@_p_1)))", disjunction.Sql);
+        Assert.Equal(prefix + " \r\nWhere Not (1 = 0 And `r`.`OtherGroup` In (@_p_0))", empty.Sql);
+        Assert.Equal(prefix + " \r\nWhere Not ((`r`.`GroupId` In (@_p_0,@_p_1) Or `r`.`OtherGroup` In (@_p_2)))", nullItem.Sql);
+        Assert.Equal(prefix, disabled.Sql);
+        Assert.Equal(new[] { 2, 3, 4 }, first.Ids);
+        Assert.Equal(new[] { 1, 4 }, warm.Ids);
+        Assert.Equal(new[] { 2, 4 }, disjunction.Ids);
+        Assert.Equal(new[] { 1, 2, 3, 4 }, empty.Ids);
+        Assert.Empty(nullItem.Ids);
         Assert.Equal(new[] { 1, 2, 3, 4 }, disabled.Ids);
     }
 

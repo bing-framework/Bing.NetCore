@@ -528,6 +528,20 @@ internal static class Program
             Environment.ExitCode = SqlGeneratedJoinTemplateBenchmarks.RunProbe(args[index + 1]);
             return;
         }
+        if (args.Contains("--generated-join-whereif-template-probe", StringComparer.OrdinalIgnoreCase))
+        {
+            var index = Array.IndexOf(args, "--output");
+            if (index < 0 || index + 1 >= args.Length) throw new ArgumentException("--output <json-path> is required.");
+            Environment.ExitCode = SqlGeneratedJoinTemplateBenchmarks.RunOptionalWhereIfProbe(args[index + 1]);
+            return;
+        }
+        if (args.Contains("--generated-negated-group-template-probe", StringComparer.OrdinalIgnoreCase))
+        {
+            var index = Array.IndexOf(args, "--output");
+            if (index < 0 || index + 1 >= args.Length) throw new ArgumentException("--output <json-path> is required.");
+            Environment.ExitCode = SqlGeneratedCompositeCollectionTemplateBenchmarks.RunNegatedGroupProbe(args[index + 1]);
+            return;
+        }
         if (args.Contains("--generated-composite-collection-template-probe", StringComparer.OrdinalIgnoreCase))
         {
             var index = Array.IndexOf(args, "--output");
@@ -650,6 +664,13 @@ internal static class Program
             if (identityIndex < 0 || identityIndex + 1 >= args.Length)
                 throw new ArgumentException("--generated-width-probe requires --identity-output <json-path>.");
             Environment.ExitCode = SqlGeneratedWidthProbe.Run(args[outputIndex + 1], args[identityIndex + 1]);
+            return;
+        }
+        if (args.Contains("--ordered-union-template-probe", StringComparer.OrdinalIgnoreCase))
+        {
+            var index = Array.IndexOf(args, "--output");
+            if (index < 0 || index + 1 >= args.Length) throw new ArgumentException("--output <json-path> is required.");
+            Environment.ExitCode = SqlBuilderStateProbe.RunOrderedUnionTemplateProbe(args[index + 1]);
             return;
         }
         if (args.Contains("--builder-state-probe", StringComparer.OrdinalIgnoreCase))

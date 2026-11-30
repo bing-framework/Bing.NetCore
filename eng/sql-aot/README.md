@@ -2,7 +2,9 @@
 
 该入口维护 Provider、RID、TFM、生成模式与实际能力的组合，直接发布并运行现有消费工程。`enabled` 表示 CLI 可在匹配的本机 RID 上选择该格；只有 `ci` 缺省或为 `true` 的格才进入托管 CI，`ci:false` 保持可手动运行但不自动调度。当前 24 个格可运行，全部进入自动 CI。单格是否通过取决于本次运行收据。`planned` 保留原因，不可运行、不计入上述数量，也不承诺该组合已经受支持。
 
-2026-11-22：候选 `01f07c206b2e8aa8adade9e36c1f66b807d6411e` 的运行 `44996103087`、attempt 1 全部 28 个作业通过。24/24 个 Native 格包含 8 格 ARM64 原生执行以及 Windows/Linux 的四类数据库 Provider；同一次运行的 22/22 份 SQL TRX 复核通过，共 9,526 项通过、0 失败和 2 项既有 SQLite 证据导出门控跳过。数据库就绪和清理日志随工件保存，原始收据与独立复核归档在 `artifacts/ai-tasks/sql-aot-publish-20261122`。基准冒烟属于 `BuildAndDiscovery`，没有完成生产容量测量。该结果只覆盖矩阵的 `coverage`，`notCovered` 和驱动裁剪告警继续有效。
+固定候选 `ef35147b2c67de8912c5396fe8b5164c8bdd007e` 的 push run `46331892657` / attempt `1`：Native 24/24 已通过，其中 SQLite 16 格、MySQL/PostgreSQL/SQL Server/Oracle 各 win-x64 与 linux-x64 共 8 格；SQL 22 份 TRX 为 11259 Passed、2 NotExecuted、0 Failed。四份 win-x64 SQLite 工件已按相同 SHA/run/attempt 重放。四条 `planned` 无具体 RID/TFM/模式，不是待跑门禁。见工件核验（本机证据 `artifacts/ai-tasks/sql-rc176-fix-execution/artifact-verification.json`）、重放（本机证据 `artifacts/ai-tasks/sql-rc176-fix-execution/local-replay/summary.json`）、矩阵核查（本机证据 `artifacts/ai-tasks/sql-matrix-remaining/README.md`）。该候选构建 Job 峰值 395.090 MiB / 16.674 秒通过；R02 C1/C8 通过、C16 吞吐未达下限而失败，C32/C64 未运行，纯池排队未验证。旧 r02-rc 失败和后续共享增量分别绑定其各自身份，见构建（本机证据 `artifacts/ai-tasks/sql-build-peak/formal-verification.json`）和容量（本机证据 `artifacts/ai-tasks/sql-resource-stage4/README.md`）证据。
+
+历史记录 2026-11-22：候选 `01f07c206b2e8aa8adade9e36c1f66b807d6411e` 的运行 `44996103087`、attempt 1 全部 28 个作业通过。24/24 个 Native 格包含 8 格 ARM64 原生执行以及 Windows/Linux 的四类数据库 Provider；同一次运行的 22/22 份 SQL TRX 复核通过，共 9,526 项通过、0 失败和 2 项既有 SQLite 证据导出门控跳过。数据库就绪和清理日志随工件保存，原始收据与独立复核归档在 `artifacts/ai-tasks/sql-aot-publish-20261122`。基准冒烟属于 `BuildAndDiscovery`，没有完成生产容量测量。该结果只覆盖矩阵的 `coverage`，`notCovered` 和驱动裁剪告警继续有效。
 
 | Provider / 平台 | 消费模式 | 当前接入范围 |
 | --- | --- | --- |
@@ -26,7 +28,7 @@ Round134 的 Windows PostgreSQL/MySQL 当前源码 Native 收据及二进制摘�
 
 每个已接入格在 [matrix.json](matrix.json) 中同时列出 `coverage` 与 `notCovered`。CRUD 格覆盖生成器输出的 SQLite 默认单实体 Insert/Update/Delete、整行 Returning SQL 和静态绑定链；默认/单列多行 Insert、单键 IN Delete 以及复合键/并发配对 Delete 按实际行数追加槽位。同步/异步配对删除还验证交叉数据保留。单 Identity 键覆盖完整生成 SQL、静态读取/回填、自有批次回滚、共享事务与溢出回滚；独立 Returning DTO 覆盖重排列、别名、NULL 与同步/异步读取。映射覆盖、自定义服务、数据边界及未生成形状保留运行时渲染；所有写入形状、所有 Returning 布局与转换、共享写入事务的完整失败矩阵尚未覆盖。
 
-`generated-query` 使用现有 GeneratedSmoke 工程验证可分析的完整独占单来源链。模板冷形状沿用运行时渲染器，热形状复用 SQL/绑定布局；复杂或共享链保留兼容路径，不承诺全部 Lambda 或全部 SQL 编译期生成。该格同时要求 `GENERATED_SQL_SMOKE_PASS`、`AUTOMATIC_QUERY_TEMPLATE_NATIVE_PASS`、`CACHED_QUERY_PREDICATE_NATIVE_PASS` 和 `CACHED_QUERY_PROJECTION_NATIVE_PASS` 四个完整行标记；新增投影标记验证静态聚合投影、SQL 复用以及不同值的 SQLite 执行结果。2026-11-26 的当前源码已在本机 win-x64 验证；其他三个平台需要新候选的实际运行收据，旧候选不能证明新增标记或显式值模板。
+`generated-query` 使用现有 GeneratedSmoke 工程验证可分析的完整独占单来源链。模板冷形状沿用运行时渲染器，热形状复用 SQL/绑定布局；复杂或共享链保留兼容路径，不承诺全部 Lambda 或全部 SQL 编译期生成。该格同时要求 `GENERATED_SQL_SMOKE_PASS`、`AUTOMATIC_QUERY_TEMPLATE_NATIVE_PASS`、`CACHED_QUERY_PREDICATE_NATIVE_PASS` 和 `CACHED_QUERY_PROJECTION_NATIVE_PASS` 四个完整行标记；新增投影标记验证静态聚合投影、SQL 复用以及不同值的 SQLite 执行结果。2026-11-26 的本机收据属于当时源码；固定候选 `ef35147b` 已在四个平台的 generated-query 格实际运行，具体标记及声明范围见该候选矩阵和 CI 摘要。
 
 `raw-only` 同时要求 `RAW_ONLY_PACKAGE_NATIVE_PASS` 和 `GENERIC_CONVERTER_NATIVE_PASS`，后者验证通过泛型入口注册的转换器在 Native AOT 裁剪后仍能注入构造函数依赖。注册入口保留转换器的公共构造函数，DI 创建时仍使用构造函数元数据；上层泛型封装也应传播相同的裁剪注解。SQL Server 和 Oracle 的数据库验证分别由自己的消费工程负责。
 
@@ -48,9 +50,9 @@ Round134 的 Windows PostgreSQL/MySQL 当前源码 Native 收据及二进制摘�
 | `GENERATED_QUOTED_RETURNING_NATIVE_PASS` | 转义物理列名的生成 SQL 和同步/异步 DTO 读取 |
 | `GENERATED_CACHED_RETURNING_NATIVE_PASS` | 静态只读表达式复用直接列和计算投影的生成路径 |
 
-2026-11-24：四个平台的矩阵合同已补齐上述 Returning 标记。运行器与 CI 汇总职责测试共 169 项通过，包含四个平台各 10 个完整、缺失、前缀和旧声明场景。该计数来自验收脚本的单元/合同测试，夹具中的 SQL 报告不能当作本轮真实 SQL 回归。此前本机严格 SQLite/net10/win-x64 的源码身份、原生文件摘要及十四项日志已核对后复用，见 [验收证据](../../artifacts/ai-tasks/returning-gate/verification.json)；本次没有重新发布 Native，也不代表其他三个平台已执行当前合同。
+2026-11-24：四个平台的矩阵合同已补齐上述 Returning 标记。运行器与 CI 汇总职责测试共 169 项通过，包含四个平台各 10 个完整、缺失、前缀和旧声明场景。该计数来自验收脚本的单元/合同测试，夹具中的 SQL 报告不能当作本轮真实 SQL 回归。此前本机严格 SQLite/net10/win-x64 的源码身份、原生文件摘要及十四项日志已核对后复用，见 [验收证据](../../artifacts/ai-tasks/returning-gate/verification.json)；该历史轮次没有重新发布 Native，当时也不能证明其他三个平台已执行其合同；固定候选结果见文首。
 
-消费工程继续把 IL2070 和 IL2072 提升为错误，分别防止重新引入条件工厂的枚举描述反射链、普通 CRUD/批量 Update/带键 Insert 的运行时 Getter 缓存链；既有 Expression IL2026 和 DI IL3050 不抑制，不据此宣称零反射。2026-11-22 的 24 格收据对应旧候选和旧标记合同，当前合同仍须在各目标主机重新运行。
+消费工程继续把 IL2070 和 IL2072 提升为错误，分别防止重新引入条件工厂的枚举描述反射链、普通 CRUD/批量 Update/带键 Insert 的运行时 Getter 缓存链；既有 Expression IL2026 和 DI IL3050 不抑制，不据此宣称零反射。2026-11-22 的 24 格收据对应旧候选和旧标记合同；固定候选的新合同结果见文首。
 
 所有发布默认使用 `TrimmerSingleWarn=false`，逐成员诊断原样保存在 `publish.log`；不再只凭程序集级 IL2104/IL3053 摘要分类。Round137 的 MySqlConnector 仍有 IL2046/IL2093；Npgsql 还涉及 JSON/composite/range/multirange 等路径，包括执行相关递归泛型路径时会抛异常的 IL3054。Round137 两种驱动仅诊断发布，Round138/139 也没有重跑数据库；这些告警不能扩展为全类型 Native 支持，具体成员、既有运行边界及后续适配任务见 [Round137](../../ai_docs/tasks/20261107-sqlquery-command-aot-design/round137.md)。
 

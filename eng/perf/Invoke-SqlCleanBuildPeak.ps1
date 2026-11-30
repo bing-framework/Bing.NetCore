@@ -2,7 +2,9 @@
 param(
     [string]$ResultsDirectory = 'artifacts/benchmarks/sql-build',
     [string]$RestoreConfigFile,
-    [int]$TimeoutSeconds = 900
+    [int]$TimeoutSeconds = 900,
+    [string]$SourceRoot,
+    [string]$WorkDirectory = 'artifacts/validation/sql-build'
 )
 
 [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -78,7 +80,8 @@ function Get-SqlBenchmarkRuntimeManifest {
 
 function Invoke-SqlCleanBuildPeak {
     [CmdletBinding()]
-    param([string]$ResultsDirectory, [string]$RestoreConfigFile, [int]$TimeoutSeconds)
+    param([string]$ResultsDirectory, [string]$RestoreConfigFile, [int]$TimeoutSeconds,
+        [string]$SourceRoot, [string]$WorkDirectory = 'artifacts/validation/sql-build')
 
     $ErrorActionPreference = 'Stop'
     if (-not $IsWindows) { throw 'This probe requires Windows Job Objects.' }
@@ -99,11 +102,16 @@ function Invoke-SqlCleanBuildPeak {
     }
     try {
         # 报告与可重建内容分开，避免源码副本混入长期保留的测量证据。
-        $snapshot = Join-Path $repositoryRoot "artifacts/validation/sql-build/$runId/source"
-        $manifest = New-SqlBuildSnapshot -SourceRoot $repositoryRoot -DestinationRoot $snapshot
+        $inputRoot = if ([string]::IsNullOrWhiteSpace($SourceRoot)) { $repositoryRoot } else {
+            $sourcePath = if ([System.IO.Path]::IsPathRooted($SourceRoot)) { $SourceRoot } else { Join-Path $repositoryRoot $SourceRoot }
+            (Resolve-Path -LiteralPath $sourcePath).Path
+        }
+        $workRoot = if ([System.IO.Path]::IsPathRooted($WorkDirectory)) { $WorkDirectory } else { Join-Path $repositoryRoot $WorkDirectory }
+        $snapshot = Join-Path $workRoot "$runId/source"
+        $manifest = New-SqlBuildSnapshot -SourceRoot $inputRoot -DestinationRoot $snapshot
         $manifestFile = Join-Path $directory 'source-manifest.json'
         $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $manifestFile -Encoding utf8
-        $result.source = [ordered]@{ root = $snapshot; inputCount = $manifest.count; manifest = $manifestFile; clean = $true }
+        $result.source = [ordered]@{ root = $snapshot; inputRoot = $inputRoot; inputCount = $manifest.count; manifest = $manifestFile; clean = $true }
         $project = Join-Path $snapshot 'framework/tests/Bing.Data.Sql.Benchmarks/Bing.Data.Sql.Benchmarks.csproj'
         $buildDirectory = Join-Path (Split-Path -Parent $snapshot) 'build'
         $isolatedOutput = Join-Path $snapshot 'eng/sql-aot/isolated-output.props'
@@ -117,8 +125,12 @@ function Invoke-SqlCleanBuildPeak {
                 sha256 = (Get-FileHash -LiteralPath $restoreConfig -Algorithm SHA256).Hash }
         }
         $executable = (Get-Command dotnet -ErrorAction Stop).Source
-        $result.sdk = (& $executable --version | Out-String).Trim()
-        if ($LASTEXITCODE -ne 0) { throw 'Cannot determine dotnet SDK version.' }
+        Push-Location -LiteralPath $snapshot
+        try {
+            $result.sdk = (& $executable --version | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot determine dotnet SDK version.' }
+        }
+        finally { Pop-Location }
         $result.command = @($executable) + $arguments
         $result.buildLog = Join-Path $directory 'build.log'
         $result.tool = [ordered]@{ driverSha256 = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash
@@ -150,6 +162,7 @@ function Invoke-SqlCleanBuildPeak {
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
-    $report = Invoke-SqlCleanBuildPeak -ResultsDirectory $ResultsDirectory -RestoreConfigFile $RestoreConfigFile -TimeoutSeconds $TimeoutSeconds
+    $report = Invoke-SqlCleanBuildPeak -ResultsDirectory $ResultsDirectory -RestoreConfigFile $RestoreConfigFile `
+        -TimeoutSeconds $TimeoutSeconds -SourceRoot $SourceRoot -WorkDirectory $WorkDirectory
     if ($report.status -ne 'PASS') { exit 1 }
 }

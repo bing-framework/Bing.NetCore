@@ -49,7 +49,7 @@ public sealed partial class SqlQueryGenerator
                     SymbolEqualityComparer.Default.Equals(root.Method.TypeArguments[0], chain[2].Method.TypeArguments[0]) &&
                     IsDirectMemberProjection(chain[2]);
                 if (!supportedSuffix || chain[0].Method.Name is not ("JoinIf" or "LeftJoinIf") ||
-                    chain[1].Method.Name != "Where" || terminal.Method.Name != "ToList" ||
+                    (chain[1].Method.Name != "Where" && !IsOptionalDirectComparison(chain[1])) || terminal.Method.Name != "ToList" ||
                     root.Method.TypeArguments.Length != 1 || chain[0].Method.TypeArguments.Length != 2 ||
                     chain[1].Method.TypeArguments.Length != 2 || terminal.Method.TypeArguments.Length != 1 ||
                     !SymbolEqualityComparer.Default.Equals(root.Method.TypeArguments[0], chain[0].Method.TypeArguments[0]) ||
@@ -86,6 +86,34 @@ public sealed partial class SqlQueryGenerator
             foreach (var replacement in replacements) generated[replacement.Call.Syntax] = (replacement.Call, replacement.Code);
         }
         return descriptors.ToString();
+    }
+
+    // 连接后的条件先限定为直接单值比较；复合谓词继续走原桥接。
+    private static bool IsOptionalDirectComparison(Call call)
+    {
+        if (call.Method.Name != "WhereIf" || call.Method.TypeArguments.Length != 2) return false;
+        var predicateIndex = call.Method.Parameters.ToList().FindIndex(parameter => parameter.Name == "predicate");
+        if (predicateIndex < 0) return false;
+        var argument = call.Syntax.ArgumentList.Arguments.FirstOrDefault(item => item.NameColon?.Name.Identifier.ValueText == "predicate")
+            ?? call.Syntax.ArgumentList.Arguments.ElementAtOrDefault(predicateIndex);
+        var lambda = argument?.Expression as ParenthesizedLambdaExpressionSyntax;
+        if (lambda == null || lambda.ParameterList.Parameters.Count != 2) return false;
+        static ExpressionSyntax Unwrap(ExpressionSyntax expression)
+        {
+            while (expression is ParenthesizedExpressionSyntax parenthesized) expression = parenthesized.Expression;
+            return expression;
+        }
+        if (lambda.Body is not ExpressionSyntax body || Unwrap(body) is not BinaryExpressionSyntax binary ||
+            binary.Kind() is not (SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression or
+                SyntaxKind.GreaterThanExpression or SyntaxKind.GreaterThanOrEqualExpression or
+                SyntaxKind.LessThanExpression or SyntaxKind.LessThanOrEqualExpression)) return false;
+        var source = lambda.ParameterList.Parameters[0].Identifier.ValueText;
+        var value = lambda.ParameterList.Parameters[1].Identifier.ValueText;
+        bool IsColumn(ExpressionSyntax expression) => Unwrap(expression) is MemberAccessExpressionSyntax
+            { Expression: IdentifierNameSyntax owner } && owner.Identifier.ValueText == source;
+        bool IsValue(ExpressionSyntax expression) => Unwrap(expression) is IdentifierNameSyntax identifier &&
+            identifier.Identifier.ValueText == value;
+        return IsColumn(binary.Left) && IsValue(binary.Right) || IsValue(binary.Left) && IsColumn(binary.Right);
     }
 
     private static bool IsDirectMemberProjection(Call call)
@@ -227,8 +255,19 @@ public sealed partial class SqlQueryGenerator
             if (indexed)
             {
                 if (!CollectComparisons(predicate)) return false;
-                // Keep NOT around a collection leaf; grouped or scalar NOT retains the bridge path.
-                if (collectionSlots.Count > 0 && (hasNegatedGroup || hasNegatedScalar ||
+                // 整组取反仅开放两个直接集合条件；更复杂的组和标量取反继续走桥接。
+                var negatedCollectionPair = predicateMethod.Name.Identifier.ValueText == "Not" &&
+                    predicateCall.ArgumentList.Arguments.Count == 1 &&
+                    predicateCall.ArgumentList.Arguments[0].Expression is InvocationExpressionSyntax group &&
+                    group.Expression is MemberAccessExpressionSyntax groupMember &&
+                    groupMember.Expression.ToString() == Prefix + "SqlGeneratedPredicate" &&
+                    groupMember.Name.Identifier.ValueText is "And" or "Or" &&
+                    group.ArgumentList.Arguments.Count == 2 &&
+                    group.ArgumentList.Arguments.All(argument =>
+                        argument.Expression is InvocationExpressionSyntax leaf &&
+                        leaf.Expression is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "CompareParameter" }) &&
+                    collectionSlots.Count == 2 && scalarSlots.Count == 0;
+                if (collectionSlots.Count > 0 && ((hasNegatedGroup && !negatedCollectionPair) || hasNegatedScalar ||
                     collectionSlots.Any(slot => !IsCollectionType(SlotType(slot))) ||
                     scalarSlots.Any(slot => SlotType(slot) is not { } type || IsCollectionType(type)) ||
                     (collectionSlots.Count == 1 && ((scalarSlots.Count != 1 &&

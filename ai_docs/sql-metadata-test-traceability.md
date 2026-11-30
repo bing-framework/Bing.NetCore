@@ -1,12 +1,68 @@
 # SQL Metadata Test Traceability
 
-## 集合 Contains 取反自动模板增量（待独立复审）
+## 待集成增量：最终生产符号与直接测试
 
-完整独占单来源链中的显式 tuple 支持直接集合叶子的单层或多层 `!`；一个取反集合可单独使用或搭配一个标量，多集合沿既有限定 AND/OR 形状组合并可混合直接标量。SQL 保留桥接的 `Not (In(...))` 及 `Not (1 = 0)`，null 元素遵循 SQL 三值逻辑；组合整体取反、与标量取反混合、未支持集合类型仍按原路径处理。下文旧轮次的范围和状态是历史记录，以本节为准。
+以下是基于 `ef35147b` 的集成预览。反射、可选 Join、整体 NOT 与排序 Union 的共享源码和各自 Native 单格已独立审查；组合后的字节尚待独立审查与外部 CI/AOT 验收，不能把原阶段或固定候选结果冒充组合结果。
+
+### 固定候选相关查询基础
+
+| 生产符号 / 行为 | 实际直接测试或自检 |
+| --- | --- |
+| `SqlQueryGenerator.TryTemplateOperation`、局部 `CollectComparisons`、`SupportsIndexedTemplate`：显式 tuple 内一个集合加标量、多个独立集合和集合叶子取反的限定准入及协议回退 | `SqlQueryGeneratorTest.CompositeCollectionTemplate_And_UsesTemplateAndCurrentValues`、`CompositeCollectionTemplate_Or_ScalarNullAndCollectionLengths`、`MultiCollectionTemplate_IndependentLengthsWithEqualTotal_AreIsolatedAndReused`、`MultiCollectionTemplate_OldRuntimeWithoutMultiProtocol_UsesBridge`、`NegatedCollection_SingleAndDouble_ReuseAndPreserveBridgeSql`、`NegatedCollection_GroupedNot_ReusesBridgeSqlAsTemplate`、`NegatedCollection_ScalarNotMixed_RemainsBridgeFallback` |
+| `SqlGeneratedQueryBridge.BindPredicate`、`SqlGeneratedQueryTemplate.State.Add`：逐次按原位置枚举和绑定，`WhereIf(false)` 不枚举；失败及转换器重入后回滚 | `SqlQueryGeneratorTest.MultiCollectionTemplate_RepeatedSlot_EnumeratesAtEachOccurrenceInOrder`、`MultiCollectionTemplate_SameEnumerableInDifferentSlots_EnumeratesForEachOccurrence`、`MultiCollectionTemplate_OrAndDisabled_PreserveBridgeSemantics`；`SqlGeneratedMultiCollectionTemplateTest.MultipleCollections_SecondEnumerationFailure_RollsBackAndCanRetry`、`MultipleCollections_SecondConverterFailureAndReentry_RollBackAndCanRetry`、`NegatedCollection_EnumerationAndConversionFailures_RollBackAndRetry` |
+| `SqlGeneratedQueryTemplate.Operation`、`CollectionValues`、`State.ArgumentShape` / `TryPrepare`：独立长度而非总长度、null 形状、当前值、映射版本及缓存隔离 | `SqlGeneratedMultiCollectionTemplateTest.MultipleCollections_EqualTotalDifferentDistribution_CompileIndependently`、`MultipleCollections_NullEmptyDuplicatesAndDisabled_AreIsolated`、`MultipleCollections_MappingVersion_IsolatesAndRestoresShape`、`MultipleCollections_CacheIsBoundedAndRecompilesEvictedShape`、`MultipleCollections_ConcurrentRequests_KeepValuesSeparate`、`MultipleCollections_CacheDoesNotRetainRequestCollections`、`NegatedCollection_ConcurrentRequestsAndCacheEviction_KeepValuesSeparate` |
+| 集合取反的桥接等价及 SQL 三值逻辑 | `SqlGeneratedMultiCollectionTemplateTest.NegatedCollection_BridgeParity_NullEmptyDuplicatesAndCurrentValues`、`SqlQueryGeneratorTest.NegatedCollection_GeneratedPlans_SqlitePreservesThreeValuedLogic`；真实执行链 `SqliteGeneratedMultiCollectionTemplateTest.MultiCollectionWhereIf_ExecutesCurrentRowsAcrossAndOrShapes`、`NegatedCollection_ExecutesCurrentRowsThroughSqliteQuery` |
+| `SqlQueryGenerator.GenerateFixedCte`、`SqlGeneratedCompositionTemplate.ToList`：固定 CTE/Union/UnionAll 的完整 SQL、实参、缓存布局及 SQLite 真行；不支持 Builder 回退 | `SqlQueryGeneratorTest.AutomaticComposition_DefaultEquality_ReusesLayoutsAndExecutesSqlite`、`AutomaticCte_FreshQueries_ReusesStructureWithCurrentValues`、`AutomaticCte_RuntimeBuilderTypeMismatch_FallsBack` |
+| 固定 CTE / Union 的 Native 自检 | `FixedCteNativeSmoke.Run`、`FixedUnionNativeSmoke.Run`：平台换行下的完整 SQL、当前参数、复用及真实 SQLite 行。 |
+
+### 排序 Union
+
+| 生产符号 / 行为 | 实际直接测试或自检 |
+| --- | --- |
+| `SqlQueryGenerator.GenerateFixedCte`：SQLite 固定双分支 `Union` / `UnionAll` 后单次常量位置参数 `OrderBy` 的准入；完整 SQL、共享/独立布局、当前值、求值顺序与 SQLite 行 | `Bing.Data.Sql.Generators.Tests.SqlQueryGeneratorTest.AutomaticUnion_Ordered_ReusesCurrentLayoutsAndExecutesSqlite`、`AutomaticUnion_Ordered_ParameterExceptionsPreserveEvaluationOrder`、`AutomaticUnion_Ordered_UnaliasedFrom_ReusesCurrentValues` |
+| 同一生成入口的动态/具名排序、重复排序与 CTE 排序回退 | `SqlQueryGeneratorTest.AutomaticUnion_DynamicOrNamedOrderAndOtherShapes_RemainBridge` |
+| `SqlGeneratedCompositionTemplate.ToList<TResult>`：同一查询反复渲染、同结构复用及独立参数不互相污染 | `SqlQueryGeneratorTest.AutomaticUnion_Ordered_RepeatedRenderingPreservesSqlAndParameters`；真实 SQLite 查询执行器 `Bing.Dapper.Tests.SqlQuery.SqliteOrderedUnionCompositionIntegrationTest.OrderedUnion_TemplateExecutesCurrentValues` |
+| 排序 Union 的 Native 生成终结与 SQLite 自检 | `FixedUnionNativeSmoke.RunOrdered`、`OrderedUnion`、`OrderedUnionAll`：完整 SQL、当前参数、排序行和模板复用。 |
+
+### 可选 Join 后的 WhereIf
+
+| 生产符号 / 行为 | 实际直接测试或自检 |
+| --- | --- |
+| `SqlQueryGenerator.GenerateTemplates`、`IsOptionalDirectComparison`：单个可选 Join 后仅内联直接成员与独立值的六种比较进入模板，命名/逆序参数保持语义；静态字段回退桥接 | `SqlQueryGeneratorTest.OptionalJoin_OptionalReversedComparison_UsesReversedOperatorAndCurrentValue`、`OptionalJoin_StaticPredicateFilter_RemainsOnBridgePath`；邻接回归见生成器收据（本机证据 `artifacts/ai-tasks/sql-join-whereif/generator-regression-complete-receipt.json`） |
+| 生成连接和条件链：四种开关形状、当前值、完整 SQL、默认/显式别名、映射变化、重复渲染、求值时序与失败恢复 | `SqlQueryGeneratorTest.OptionalJoin_OptionalSingleValueFilter_ReusesEachShapeAndReadsCurrentSqliteRows`、`OptionalJoin_OptionalFilter_InvalidAliasAndValueEvaluationMatchBridge` |
+| null/非 null 和禁用形状隔离及 SQLite 真行 | `SqlQueryGeneratorTest.OptionalJoin_OptionalNullableFilter_SeparatesNullNonNullAndDisabledShapes`；`SqliteGeneratedOptionalJoinTemplateTest.OptionalJoinAndFilter_ExecuteRepeatedlyWithCurrentValues` 使用真实查询执行器 |
+| 可选 Join 与 WhereIf 的 Native 生成终结和 SQLite 自检 | `CompositeOptionalJoinNativeSmoke.Run`、`VerifyJoinWhereIfTemplate`、`JoinedWhereIf`、`LeftJoinedWhereIf`：开关组合、完整 SQL、当前参数和真实行。 |
+
+### 两集合组合的整体 NOT
+
+| 生产符号 / 行为 | 实际直接测试或自检 |
+| --- | --- |
+| `SqlQueryGenerator.TryTemplateOperation` / `CollectComparisons`：限定两个直接集合叶子的整体 NOT，旧协议和复杂组回退 | `Bing.Data.Sql.Generators.Tests.SqlQueryGeneratorTest.NegatedGroup_And_ReusesShapeWithCurrentValues`、`NegatedGroup_Or_SeparatesLengthsAndNullCollectionShapes`、`NegatedGroup_ComplexGroupAndScalarNot_StillUseBridge`、`NegatedCollection_GroupedNot_ReusesBridgeSqlAsTemplate`；旧协议回退 `MultiCollectionTemplate_OldRuntimeWithoutMultiProtocol_UsesBridge` |
+| `SqlGeneratedQueryBridge.BindPredicate` / `SqlGeneratedQueryTemplate.State.Add` / `ArgumentShape`：沿原次序枚举和绑定、关闭及失败回滚、参数与缓存隔离 | `SqlQueryGeneratorTest.NegatedGroup_TemplateMatchesBridgeSqlAndOrderedParameters`、`NegatedGroup_RepeatedSlotAndDisabled_KeepEnumerationOrder`、`NegatedGroup_EnumerationAndConversionFailures_RollBackInOrder`、`NegatedGroup_ConcurrentRequests_ShareOnlyTheShape`、`NegatedGroup_AliasAndRepeatedRender_UseCurrentBuilder` |
+| 生成计划和 Provider 执行 | `Bing.Data.Sql.Generators.Tests.SqlQueryGeneratorTest.NegatedGroup_GeneratedPlans_ExecuteThreeValuedLogicInSqlite`；`Bing.Dapper.Sqlite.Tests.Integration.SqlQuery.SqliteGeneratedMultiCollectionTemplateTest.NegatedGroup_ExecutesAndOrWithCurrentValuesThroughSqliteQuery` |
+| 整体 NOT 的 Native 生成终结与 SQLite 自检 | `NegatedGroupNativeSmoke.Run`、`GroupedAnd`、`GroupedOr`：完整 SQL、当前参数、集合形状和真实行。 |
+
+### 严格参数与元数据反射门控
+
+| 生产符号或入口 | 关键行为 | 直接测试项目与方法 |
+| --- | --- | --- |
+| `SqlParameterMap<TEntity>.TryGetValue/GetItems` | 宿主关闭回退时拒绝对象反射，字典和显式值保持可用。 | `Bing.Data.Sql.Tests.Metadata.SqlReflectionFallbackGateTest.Map_WhenHostDisablesFallback_ShouldRejectObjectBeforeReadingIt`、`Map_WhenHostDisablesFallback_ShouldKeepExplicitAndDictionaryValues`。 |
+| `DefaultSqlParameterBinder.Bind/GetSqlParams/SnapshotGeneratedMap` | 严格模式拒绝原生 Dapper 动态参数和未登记对象；使用已登记生成读取器读取当前值，保留读取顺序、字典、失败重试及并发隔离。 | `Bing.Dapper.Core.Tests.SqlStrictParameterReflectionTest` 的 `Bind_WhenGeneratedOnly_ShouldRejectDapperDynamicParameters`、`Map_WhenGeneratedOnly_ShouldRejectObjectBeforeReadingIt`、`Map_WhenGeneratedOnly_ShouldReadRegisteredObjectWithGeneratedGetter`、`Map_WhenGetterChanges_ShouldMatchCompatibleReadOrder`、`Map_WhenHostDisablesFallback_ShouldReadRegisteredObjectWithGeneratedGetter`、`Map_WhenGeneratedOnly_ShouldKeepConcurrentSnapshotsIndependent`、`Map_WhenGeneratedGetterThrows_ShouldLeaveNextBindingUsable`。 |
+| `SqlExecutionBase.EnsureOutputParametersSupported` | 方向检查不得抢先读取严格模式参数源，注册映射仍可使用，输出能力拒绝发生在命令创建前。 | `Bing.Dapper.Core.Tests.ProviderProfileExecutionGateTest.ProcedureDescription_WhenGeneratedOnly_ShouldRejectDynamicParameters`、`ProcedureDescription_WhenGeneratedOnly_ShouldRejectObjectMapBeforeReadingIt`、`ProcedureDescription_WhenGeneratedOnly_ShouldAcceptRegisteredObjectMapWithoutReadingIt`、`ProcedureDescription_WhenGeneratedOnly_ShouldRejectRegisteredOutputBeforeReadingSource`、`ProcedureDescription_WhenHostDisablesFallback_ShouldCheckRegisteredMapWithoutReading`。 |
+| `SqlQueryBase.PrepareCommand`、`SqlQueryPlan.ParameterMap` | 文本计划在冻结前使用生成读取器；拒绝未登记对象；按映射顺序读取并保留完整 SQL 和参数。 | `ProviderProfileExecutionGateTest.PrepareTextPlan_WhenGeneratedOnly_ShouldRejectUnregisteredMapBeforeReadingIt`、`PrepareTextPlan_WhenGeneratedOnly_ShouldSnapshotRegisteredMapWithGeneratedGetter`、`PrepareTextPlan_WhenGeneratedOnly_ShouldReadOnlyMappedValuesInOrder`、`PrepareTextPlan_WhenHostDisablesFallback_ShouldUseRegisteredGetter`；真实 SQLite 的 `Bing.Dapper.Sqlite.Tests.Integration.SqlQuery.SqliteStrictParameterMapTest.TextPlan_WithRegisteredMap_ShouldUseCurrentValuesInSqlite`。 |
+| `DefaultEntityMappingResolver.GetDescriptor/GetModelMetadata` | 严格模式及宿主关闭回退时不补查属性，不通过兼容组合的反射后备解析；保留显式模型、失败重试及映射缓存命中。 | `SqlReflectionFallbackGateTest.Descriptor_WhenGeneratedOnly_ShouldRejectMissingPropertyInfo`、`Descriptor_WhenHostDisablesFallback_ShouldRejectMissingPropertyInfo`、`Descriptor_WhenPropertyInfoAlreadyExists_ShouldReturnItInStrictMode`、`Descriptor_WhenStrictWithCompatibleComposite_ShouldRejectUnregisteredModel`、`Resolve_WhenStrictWithCompatibleComposite_ShouldRejectUnregisteredOnEachAttempt`、`Resolve_WhenStrictWithCompatibleComposite_ShouldCacheRegisteredModel`。 |
+| `DefaultEntityMappingResolver.GetCachedModelMetadata` / `Resolve` | 兼容解析器预热后关闭宿主回退时，暖缓存与冷解析均拒绝未登记模型；重新启用后可重试，已登记映射复用，固定生成模式并发加载一次。 | `SqlReflectionFallbackGateTest.Resolve_WhenHostFallbackDisabledAfterWarmup_ShouldRejectUnregisteredWarmAndCold`、`Resolve_WhenHostFallbackDisabledAfterWarmup_ShouldRejectUnregisteredCustomProvider`、`Resolve_WhenHostFallbackReenabledAfterColdRejection_ShouldRetryWithoutCachePoisoning`、`Resolve_WhenHostFallbackDisabledAfterWarmup_ShouldReuseRegisteredMapping`、`Resolve_WhenHostFallbackDisabledOnColdCache_ShouldLoadRegisteredMetadataOnce`、`Resolve_WhenHostFallbackDisabledAndRegisteredConcurrently_ShouldReuseMapping`、`Resolve_WhenGeneratedOnlyAndConcurrent_ShouldLoadRegisteredMetadataOnce`、`Resolve_WhenHostFallbackDisabled_ShouldRespectOverriddenModelProvider`；`EntityMappingCacheIsolationTest.Resolve_WhenSameEntityIsResolvedConcurrently_ShouldLoadModelMetadataOnce`；SQLite 真实查询 `SqlFactoryCacheScopeContractTest.TypedRendering_WhenScopesShareCache_ShouldReuseMappingsAndReadCurrentFilters`。 |
+| `DefaultSqlParameterSourceResolver.TryResolve` | 保留既有宿主开关检查及结构化参数源解析。 | `SqlReflectionFallbackGateTest.SourceResolver_WhenHostDisablesFallback_ShouldOnlyReadStructuredSource`。 |
+| 严格参数绑定、文本计划及模型门控的 Native 执行链 | 宿主关闭回退且 `GeneratedOnly`：注册 Getter 映射、字典和显式值执行 SQLite；未登记对象、原生动态参数和缺失属性描述符被拒绝；已登记模型可用。 | `Bing.Data.Sql.Aot.GeneratedSmoke` 项目的 `StrictReflectionNativeSmoke.Run`，完整文本 SQL、两次当前值和六项成功标记；详见本机 Native 证据（本机证据 `artifacts/ai-tasks/sql-reflection-native/README.md`）。 |
+
+
+## 固定候选的集合 Contains 取反模板（历史）
+
+完整独占单来源链中的显式 tuple 支持直接集合叶子的单层或多层 `!`；一个取反集合可单独使用或搭配一个标量，多集合沿既有限定 AND/OR 形状组合并可混合直接标量。SQL 保留桥接的 `Not (In(...))` 及 `Not (1 = 0)`，null 元素遵循 SQL 三值逻辑；恰好两个直接集合条件的外层 NOT 见本页新增量；更深组合、与标量取反混合及未支持集合类型仍按原路径处理。下文旧轮次的范围和状态是历史记录。
 
 | 生产符号及职责 | 直接测试方法 |
 | --- | --- |
-| `SqlQueryGenerator.TryTemplateOperation` / `CollectComparisons`：识别取反集合叶子并维持组合和类型的回退边界 | `Bing.Data.Sql.Generators.Tests.SqlQueryGeneratorTest.NegatedCollection_SingleAndDouble_ReuseAndPreserveBridgeSql`、`NegatedCollection_OneCollectionAndScalar_ReuseAndBindCurrentValues`、`NegatedCollection_MixedEqualTotalAndCurrentValues_AreSeparated`、`NegatedCollection_RepeatedAndDisabled_EnumerateOnlyAtEachEnabledOccurrence`、`NegatedCollection_ListUsesTemplate_UnsupportedReadOnlyListUsesBridge`、`NegatedCollection_GroupedNot_RemainsBridgeFallback`、`NegatedCollection_ScalarNotMixed_RemainsBridgeFallback`、`MultiCollectionTemplate_NegatedContains_UsesTemplate`、`CompositeCollectionTemplate_NegatedContains_UsesTemplate` |
+| `SqlQueryGenerator.TryTemplateOperation` / `CollectComparisons`：识别取反集合叶子并维持组合和类型的回退边界 | `Bing.Data.Sql.Generators.Tests.SqlQueryGeneratorTest.NegatedCollection_SingleAndDouble_ReuseAndPreserveBridgeSql`、`NegatedCollection_OneCollectionAndScalar_ReuseAndBindCurrentValues`、`NegatedCollection_MixedEqualTotalAndCurrentValues_AreSeparated`、`NegatedCollection_RepeatedAndDisabled_EnumerateOnlyAtEachEnabledOccurrence`、`NegatedCollection_ListUsesTemplate_UnsupportedReadOnlyListUsesBridge`、`NegatedCollection_GroupedNot_ReusesBridgeSqlAsTemplate`、`NegatedCollection_ScalarNotMixed_RemainsBridgeFallback`、`MultiCollectionTemplate_NegatedContains_UsesTemplate`、`CompositeCollectionTemplate_NegatedContains_UsesTemplate` |
 | `SqlGeneratedQueryBridge.WherePredicate` / `SqlGeneratedQueryTemplate.State.Add` / `State.ArgumentShape`：原桥接参数与空值语义、失败回滚及当前值 | `Bing.Data.Sql.Tests.SqlGeneratedMultiCollectionTemplateTest.NegatedCollection_BridgeParity_NullEmptyDuplicatesAndCurrentValues`、`NegatedCollection_EnumerationAndConversionFailures_RollBackAndRetry` |
 | `State.TryPrepare` / 有界形状缓存：映射变更、并发值隔离及淘汰 | `Bing.Data.Sql.Tests.SqlGeneratedMultiCollectionTemplateTest.NegatedCollection_MappingVersion_IsolatesAndRestoresSql`、`NegatedCollection_ConcurrentRequestsAndCacheEviction_KeepValuesSeparate` |
 | 生成计划和 SQLite 执行 | `Bing.Data.Sql.Generators.Tests.SqlQueryGeneratorTest.NegatedCollection_GeneratedPlans_SqlitePreservesThreeValuedLogic`、`Bing.Dapper.Sqlite.Tests.Integration.SqlQuery.SqliteGeneratedMultiCollectionTemplateTest.NegatedCollection_ExecutesCurrentRowsThroughSqliteQuery` |

@@ -24,6 +24,14 @@ public sealed class SqliteGeneratedOptionalJoinTemplateTest
             SqlGeneratedQueryBridge.Compare(query, false, Types, Names, null, Id, null, Operator.Equal, args[0]),
             static args => args[0], static _ => Operator.Equal, valueArgument: 0)
     });
+    private static readonly SqlGeneratedPredicate MinimumId = SqlGeneratedPredicate.CompareParameter(Id, Operator.GreaterEqual);
+    private static readonly SqlGeneratedQueryTemplate OptionalFilterTemplate = new(new[]
+    {
+        new SqlGeneratedQueryTemplate.Operation(static (query, args) =>
+        {
+            if ((bool)args[0]) SqlGeneratedQueryBridge.WherePredicate(query, Types, Names, Names, MinimumId, args[1]);
+        }, static args => args[1], static _ => Operator.GreaterEqual, valueArgument: 1, conditionArgument: 0)
+    });
 
     [Theory]
     [InlineData(false)]
@@ -71,6 +79,65 @@ public sealed class SqliteGeneratedOptionalJoinTemplateTest
         Assert.Equal(new[] { 3 }, cold.Ids);
         Assert.Equal(leftJoin ? new[] { 2 } : Array.Empty<int>(), hot.Ids);
         Assert.Equal(new[] { 2 }, off.Ids);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OptionalJoinAndFilter_ExecuteRepeatedlyWithCurrentValues(bool leftJoin)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSqlCore();
+        services.AddSqliteProvider();
+        using var host = services.BuildServiceProvider();
+        using var connection = new SqliteConnection("Data Source=:memory:");
+        connection.Open();
+        using (var setup = connection.CreateCommand())
+        {
+            setup.CommandText = "CREATE TABLE JoinOwners (Id INTEGER); CREATE TABLE JoinItems (OwnerId INTEGER); " +
+                "INSERT INTO JoinOwners VALUES (2), (3); INSERT INTO JoinItems VALUES (3);";
+            setup.ExecuteNonQuery();
+        }
+
+        (string Sql, int[] Ids) Run(bool join, bool filter, int minimum)
+        {
+            using var executor = new SqliteSqlQuery(host, new SqlOptions<SqliteSqlQuery> { DatabaseType = DatabaseType.Sqlite });
+            SqlQueryRuntimeBinding.BindExternalConnection(executor, connection, SqlConnectionSource.External);
+            var query = executor.From<Owner>("o");
+            if (join)
+                SqlGeneratedQueryBridge.Join(query, leftJoin, typeof(Owner), typeof(Item), "o", "i", "Id", "OwnerId", "i", null);
+            SqlGeneratedQueryTemplate.Apply(query, OptionalFilterTemplate, 0, new object[] { filter, minimum });
+            var sql = query.ToSql();
+            Assert.Equal(sql, query.ToSql());
+            var rows = SqlGeneratedExecution.ToList(query, row =>
+            {
+                if (!row.TryGetOrdinal(nameof(Owner.Id), out var ordinal)) throw new InvalidOperationException("Id not projected");
+                return new Owner { Id = Convert.ToInt32(row.Reader.GetValue(ordinal)) };
+            }, SqlGeneratedExecution.BindParameters, null);
+            return (sql, rows.Select(row => row.Id).ToArray());
+        }
+
+        var cold = Run(true, true, 3);
+        var hot = Run(true, true, 2);
+        var noFilter = Run(true, false, 100);
+        var noFilterAgain = Run(true, false, 200);
+        var noJoin = Run(false, true, 2);
+        var neither = Run(false, false, 100);
+        var prefix = $"Select `o`.`Id` {Environment.NewLine}From `JoinOwners` As `o`";
+        var joined = $" {Environment.NewLine}{(leftJoin ? "Left Join" : "Join")} `JoinItems` As `i` On `o`.`Id`=`i`.`OwnerId`";
+        var predicate = $" {Environment.NewLine}Where `o`.`Id`>=@_p_0";
+        Assert.Equal(prefix + joined + predicate, cold.Sql);
+        Assert.Equal(prefix + joined, noFilter.Sql);
+        Assert.Equal(prefix + predicate, noJoin.Sql);
+        Assert.Equal(prefix, neither.Sql);
+        Assert.Same(cold.Sql, hot.Sql);
+        Assert.Same(noFilter.Sql, noFilterAgain.Sql);
+        Assert.Equal(new[] { 3 }, cold.Ids);
+        Assert.Equal(leftJoin ? new[] { 2, 3 } : new[] { 3 }, hot.Ids);
+        Assert.Equal(leftJoin ? new[] { 2, 3 } : new[] { 3 }, noFilter.Ids);
+        Assert.Equal(new[] { 2, 3 }, noJoin.Ids);
+        Assert.Equal(new[] { 2, 3 }, neither.Ids);
     }
 
     [Table("JoinOwners")]

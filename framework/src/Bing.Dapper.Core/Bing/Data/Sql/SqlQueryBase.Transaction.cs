@@ -46,7 +46,25 @@ public abstract partial class SqlExecutionBase
     private protected void EnsureOutputParametersSupported(object parameters, bool storedProcedure = true)
     {
         var profile = GetRequiredProviderProfile();
-        if (HasOutputParameters(parameters) == false || profile.Procedure.SupportsOutputParameters)
+        bool hasOutput;
+        if (ExecutionMode == SqlExecutionMode.GeneratedOnly && parameters is global::Dapper.DynamicParameters)
+            throw new NotSupportedException("严格生成模式要求生成参数模型或结构化 SqlParam 参数。");
+        if (ExecutionMode == SqlExecutionMode.GeneratedOnly && parameters is ISqlParameterMap map &&
+            map.Source is { } source && source is not IReadOnlyDictionary<string, object> &&
+            source is not IDictionary<string, object>)
+        {
+            if (DefaultSqlParameterBinder.GetGeneratedMapModel(map,
+                    ServiceProvider.GetService<IEntityModelMetadataProvider>()) == null)
+                throw new NotSupportedException("严格生成模式的参数映射要求字典参数源或已登记的生成读取器。");
+            // 此处只检查方向；生成读取器留到实际绑定时调用。
+            hasOutput = ((ISqlParameterMapSourceOverride)map).GetItems(null)
+                .Any(item => item != null && IsOutputDirection(item.Direction));
+        }
+        else
+        {
+            hasOutput = HasOutputParameters(parameters);
+        }
+        if (hasOutput == false || profile.Procedure.SupportsOutputParameters)
             return;
         throw SqlCapabilityFailure.Create(profile.Procedure.OutputParametersFailureReason ??
             SqlCapabilityFailureReason.ProviderImplementationGap, "OutputParameters",

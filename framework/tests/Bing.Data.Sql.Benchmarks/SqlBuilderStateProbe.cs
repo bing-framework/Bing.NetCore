@@ -3,8 +3,10 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using Bing.Data.Sql;
 using Bing.Data.Sql.Builders;
 using Bing.Data.Sql.Builders.Core;
 using Bing.Data.Sql.Builders.Params;
@@ -203,6 +205,105 @@ internal static class SqlBuilderStateProbe
                     bytesPerOperation = (double)allocated / iterations
                 });
             }
+        }
+    }
+
+    /// <summary>观察排序联合在桥接及生成组合模板下的同语义计划分配，不执行数据库 I/O。</summary>
+    internal static int RunOrderedUnionTemplateProbe(string output)
+    {
+        const int warmup = 512, iterations = 1000, repetitions = 3;
+        var executor = DispatchProxy.Create<ISqlQueryPlanExecutor, OrderedUnionExecutor>();
+        var capture = (OrderedUnionExecutor)executor;
+
+        SqlQueryPlan Execute(bool all, SqlGeneratedCompositionTemplate template, int left, int right)
+        {
+            var query = SqlQueryRuntimeFactory.CreateQuery(executor, new SqliteBuilder())
+                .Select("s.Id").From("items", "s").Where("s.Id", left, Bing.Operator.GreaterEqual);
+            var child = SqlQueryRuntimeFactory.CreateQuery(executor, new SqliteBuilder())
+                .Select("s.Id").From("items", "s").Where("s.Id", right, Bing.Operator.GreaterEqual);
+            if (all) query.UnionAll(child); else query.Union(child);
+            query.OrderBy("Id Desc");
+            if (template == null) query.ToList<long>();
+            else SqlGeneratedCompositionTemplate.ToList<long>(query, template, typeof(SqliteBuilder));
+            return capture.Plan;
+        }
+
+        // 两种路径先触发 JIT；冷态仅指新组合模板的第一次使用。
+        foreach (var all in new[] { false, true })
+        foreach (var shared in new[] { false, true })
+        {
+            var jitTemplate = new SqlGeneratedCompositionTemplate();
+            Execute(all, null, 2, shared ? 2 : 3);
+            Execute(all, jitTemplate, 2, shared ? 2 : 3);
+            Execute(all, jitTemplate, 4, shared ? 4 : 1);
+        }
+
+        var cases = new List<object>();
+        foreach (var all in new[] { false, true })
+        foreach (var shared in new[] { false, true })
+        {
+            var template = new SqlGeneratedCompositionTemplate();
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var bridge = Execute(all, null, 2, shared ? 2 : 3);
+            var bridgeCold = GC.GetAllocatedBytesForCurrentThread() - before;
+            before = GC.GetAllocatedBytesForCurrentThread();
+            var cold = Execute(all, template, 2, shared ? 2 : 3);
+            var templateCold = GC.GetAllocatedBytesForCurrentThread() - before;
+            var bridgeHot = Execute(all, null, 4, shared ? 4 : 1);
+            var hot = Execute(all, template, 4, shared ? 4 : 1);
+            var nl = Environment.NewLine;
+            var expected = "Select `s`.`Id` " + nl + "From `items` As `s` " + nl +
+                "Where `s`.`Id`>=@_p_0 " + nl + (all ? "Union All" : "Union") + " " + nl +
+                "Select `s`.`Id` " + nl + "From `items` As `s` " + nl +
+                "Where `s`.`Id`>=" + (shared ? "@_p_0" : "@_p_1") + " " + nl + "Order By `Id` Desc";
+            bool ParametersMatch(SqlQueryPlan plan, int left, int right)
+            {
+                var parameters = ((IEnumerable<SqlParam>)plan.Parameters).ToArray();
+                return parameters.Length == (shared ? 1 : 2) && parameters[0].Name == "@_p_0" &&
+                    parameters[0].Value is int first && first == left && (shared ||
+                    parameters[1].Name == "@_p_1" && parameters[1].Value is int second && second == right);
+            }
+            if (bridge.CommandText != expected || cold.CommandText != expected || bridgeHot.CommandText != expected ||
+                hot.CommandText != expected || !ReferenceEquals(cold.CommandText, hot.CommandText) ||
+                !ParametersMatch(bridge, 2, shared ? 2 : 3) || !ParametersMatch(cold, 2, shared ? 2 : 3) ||
+                !ParametersMatch(bridgeHot, 4, shared ? 4 : 1) || !ParametersMatch(hot, 4, shared ? 4 : 1))
+                throw new InvalidOperationException("排序联合模板与桥接的完整 SQL、参数或结构复用不一致。");
+
+            double[] Warm(bool useTemplate)
+            {
+                for (var i = 0; i < warmup; i++) Execute(all, useTemplate ? template : null, 2 + i % 2, shared ? 2 + i % 2 : 3 + i % 2);
+                var bytes = new double[repetitions];
+                for (var sample = 0; sample < repetitions; sample++)
+                {
+                    var start = GC.GetAllocatedBytesForCurrentThread();
+                    for (var i = 0; i < iterations; i++)
+                        Execute(all, useTemplate ? template : null, 2 + i % 2, shared ? 2 + i % 2 : 3 + i % 2);
+                    bytes[sample] = (GC.GetAllocatedBytesForCurrentThread() - start) / (double)iterations;
+                }
+                return bytes;
+            }
+            cases.Add(new { operation = all ? "UnionAll" : "Union", layout = shared ? "shared" : "independent",
+                cold = new { bridgeBytes = bridgeCold, templateBytes = templateCold },
+                warm = new { bridgeBytesPerOperation = Warm(false), templateBytesPerOperation = Warm(true) } });
+        }
+        var report = new { probe = "OrderedUnionTemplateProbe-v1", runtime = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
+            architecture = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture.ToString(), warmup, iterations, repetitions,
+            correctness = new { sqlAndParametersMatch = true, templateReused = true }, cases,
+            note = "No database I/O, parameter binding or row reading. Both paths build the same query and use a capture-only DispatchProxy; the template path calls the generated terminal helper directly. Cold is the first request with a fresh template after JIT, excluding construction of the template itself; warm uses a reused template. These observations are not a performance or capacity gate." };
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(output))!);
+        File.WriteAllText(output, JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
+        Console.WriteLine("ORDERED_UNION_TEMPLATE_PROBE_PASS");
+        return 0;
+    }
+
+    private class OrderedUnionExecutor : DispatchProxy
+    {
+        internal SqlQueryPlan Plan { get; private set; }
+        protected override object Invoke(MethodInfo method, object[] args)
+        {
+            if (method.Name != "ToList" || args[0] is not SqlQueryPlan plan) throw new NotSupportedException(method.Name);
+            Plan = plan;
+            return new List<long>();
         }
     }
 

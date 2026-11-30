@@ -157,6 +157,9 @@ public class DefaultEntityMappingResolver : IEntityMappingResolver
         if (entityType == null)
             throw new ArgumentNullException(nameof(entityType));
         var model = GetModelMetadata(entityType);
+        if ((!SqlRuntimeFeatures.ReflectionFallbackEnabled || _options.ExecutionMode == SqlExecutionMode.GeneratedOnly) &&
+            model.Properties.Values.Any(property => !property.IsIgnored && property.Property == null))
+            throw new NotSupportedException("当前类型没有反射描述，请使用生成式查询读取器。");
         var properties = model.Properties.Values
             .Where(property => property.IsIgnored == false)
             .Select(property => property.Property ?? entityType.GetProperty(property.PropertyName)
@@ -782,7 +785,10 @@ public class DefaultEntityMappingResolver : IEntityMappingResolver
     /// <returns>实体模型元数据。</returns>
     protected virtual EntityModelMetadata GetModelMetadata(Type entityType)
     {
-        var model = _entityModelMetadataProvider.GetMetadata(entityType);
+        var model = (!SqlRuntimeFeatures.ReflectionFallbackEnabled || _options.ExecutionMode == SqlExecutionMode.GeneratedOnly) &&
+                    _entityModelMetadataProvider is CompositeEntityModelMetadataProvider composite
+            ? composite.GetRegisteredMetadata(entityType)
+            : _entityModelMetadataProvider.GetMetadata(entityType);
         if (model != null)
             return model;
         if (!SqlRuntimeFeatures.ReflectionFallbackEnabled || _options.ExecutionMode == SqlExecutionMode.GeneratedOnly)
@@ -798,6 +804,10 @@ public class DefaultEntityMappingResolver : IEntityMappingResolver
     private EntityModelMetadata GetCachedModelMetadata(Type entityType)
     {
         var typeHandle = entityType.TypeHandle;
+        // 宿主可在兼容解析器预热后关闭回退；已有缓存仍须经过当前准入规则。
+        if (!SqlRuntimeFeatures.ReflectionFallbackEnabled && _options.ExecutionMode != SqlExecutionMode.GeneratedOnly &&
+            _modelCache.ContainsKey(typeHandle))
+            GetModelMetadata(entityType);
         var lazy = _modelCache.GetOrAdd(typeHandle,
             _ => new Lazy<EntityModelMetadata>(() => GetModelMetadata(entityType),
                 LazyThreadSafetyMode.ExecutionAndPublication));

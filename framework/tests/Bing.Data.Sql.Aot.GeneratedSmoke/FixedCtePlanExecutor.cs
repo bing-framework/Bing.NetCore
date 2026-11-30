@@ -1,9 +1,10 @@
+using System.Data.Common;
 using Bing.Data;
 using Bing.Data.Sql;
 using Bing.Data.Sql.Builders.Params;
 using Microsoft.Data.Sqlite;
 
-internal sealed class FixedCtePlanExecutor(SqliteConnection connection) : ISqlQueryPlanExecutor
+internal sealed class FixedCtePlanExecutor(SqliteConnection connection) : ISqlQueryPlanExecutor, ISqlGeneratedPlanExecutor
 {
     internal SqlQueryPlan Plan { get; private set; }
 
@@ -20,6 +21,22 @@ internal sealed class FixedCtePlanExecutor(SqliteConnection connection) : ISqlQu
         while (reader.Read()) rows.Add((TResult)(object)reader.GetInt64(0));
         return rows;
     }
+
+    public List<TResult> ToGeneratedList<TResult>(SqlQueryPlan plan, Func<DbDataReader, TResult> read, int? timeout)
+    {
+        Plan = plan;
+        using var command = connection.CreateCommand();
+        command.CommandText = plan.CommandText;
+        (plan.GeneratedParameterBinder ?? throw new InvalidOperationException("Missing generated binder."))
+            (command, (IEnumerable<SqlParam>)plan.Parameters);
+        using var reader = command.ExecuteReader();
+        var rows = new List<TResult>();
+        while (reader.Read()) rows.Add(read(reader));
+        return rows;
+    }
+
+    public Task<List<TResult>> ToGeneratedListAsync<TResult>(SqlQueryPlan plan, Func<DbDataReader, TResult> read,
+        int? timeout, CancellationToken cancellationToken) => throw new NotSupportedException();
 
     public List<TResult> ToList<TResult>(SqlQueryPlan plan, int? timeout) => Execute<TResult>(plan);
     public List<TResult> ToList<TFirst, TSecond, TResult>(SqlQueryPlan plan, Func<TFirst, TSecond, TResult> map, int? timeout) => throw new NotSupportedException();

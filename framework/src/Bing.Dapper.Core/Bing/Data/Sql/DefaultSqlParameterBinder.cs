@@ -116,7 +116,11 @@ internal sealed class DefaultSqlParameterBinder : IDapperParameterBinder
         if (parameter == null)
             return null;
         if (SqlRuntimeFeatures.ReflectionFallbackEnabled && parameter is global::Dapper.DynamicParameters dynamicParameters)
+        {
+            if (_options.ExecutionMode == SqlExecutionMode.GeneratedOnly)
+                throw new NotSupportedException("严格生成模式要求生成参数模型或结构化 SqlParam 参数。");
             return new DynamicParametersOutputAccessor(dynamicParameters);
+        }
         if (SqlRuntimeFeatures.ReflectionFallbackEnabled && parameter is SqlMapper.IDynamicParameters)
             return parameter;
         if (parameter is ISqlParameterMap or IEnumerable<SqlParam>)
@@ -174,6 +178,9 @@ internal sealed class DefaultSqlParameterBinder : IDapperParameterBinder
         if (parameter is ISqlParameterMap or IEnumerable<SqlParam>)
         {
             var databaseContext = GetDatabaseContext(options);
+            if ((!SqlRuntimeFeatures.ReflectionFallbackEnabled || _options.ExecutionMode == SqlExecutionMode.GeneratedOnly) &&
+                parameter is ISqlParameterMap map)
+                parameter = SnapshotGeneratedMap(map, _models);
             var result = _parameterResolver.Resolve(CreateBindingContext(parameter, options, context,
                 databaseContext));
             return result.Items.Select(t => CreateSqlParam(t, options, databaseContext))
@@ -185,6 +192,79 @@ internal sealed class DefaultSqlParameterBinder : IDapperParameterBinder
         if (parameter != null && TryGetGeneratedParameters(parameter, options, out var generated))
             return generated;
         return new List<SqlParam>();
+    }
+
+    // 元数据必须来自显式登记且包含可用的静态读取器；不触发组合提供器的反射回退。
+    internal static EntityModelMetadata GetGeneratedMapModel(ISqlParameterMap map, IEntityModelMetadataProvider models)
+    {
+        if (map is not ISqlParameterMapSourceOverride || map.Source == null || models == null)
+            return null;
+        var sourceType = map.Source.GetType();
+        var model = models is CompositeEntityModelMetadataProvider composite
+            ? composite.GetRegisteredMetadata(sourceType)
+            : models.GetMetadata(sourceType);
+        return model?.EntityType == sourceType &&
+               model.Properties.Values.All(member => member.IsIgnored || !member.CanRead || member.GeneratedGetter != null)
+            ? model : null;
+    }
+
+    internal static ISqlParameterMap SnapshotGeneratedMap(ISqlParameterMap map, IEntityModelMetadataProvider models)
+    {
+        var source = map.Source;
+        if (source == null || source is IReadOnlyDictionary<string, object> || source is IDictionary<string, object>)
+            return map;
+        var model = GetGeneratedMapModel(map, models);
+        if (model == null)
+            throw new NotSupportedException("严格生成模式的参数映射要求字典参数源或已登记的生成读取器。");
+        return new GeneratedMapSnapshot((ISqlParameterMapSourceOverride)map, source, model);
+    }
+
+    private sealed class GeneratedMapSnapshot : ISqlParameterMap
+    {
+        private readonly ISqlParameterMapSourceOverride _map;
+        private readonly object _source;
+        private readonly EntityModelMetadata _model;
+
+        public GeneratedMapSnapshot(ISqlParameterMapSourceOverride map, object source, EntityModelMetadata model)
+        {
+            _map = map;
+            _source = source;
+            _model = model;
+        }
+
+        public object Source
+        {
+            get
+            {
+                var values = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+                foreach (var member in _model.Properties.Values)
+                    if (!member.IsIgnored && member.CanRead)
+                        values.Add(member.PropertyName, member.GeneratedGetter(_source));
+                return values;
+            }
+        }
+
+        public IReadOnlyCollection<SqlParameterMapItem> GetItems()
+        {
+            var items = _map.GetItems(null);
+            foreach (var item in items)
+            {
+                if (item.HasExplicitValue)
+                    continue;
+                var member = FindReadableMember(item.Name) ?? FindReadableMember(item.PropertyName);
+                if (member == null)
+                    continue;
+                if (member.GeneratedGetter == null)
+                    throw new NotSupportedException("严格生成模式的参数映射要求已登记的生成读取器。");
+                item.Value = member.GeneratedGetter(_source);
+                item.ValueResolved = true;
+            }
+            return items;
+        }
+
+        private EntityPropertyMetadata FindReadableMember(string name) =>
+            !string.IsNullOrWhiteSpace(name) && _model.Properties.TryGetValue(name, out var member) && member.CanRead
+                ? member : null;
     }
 
     /// <summary>已知字典容器直接枚举参数，无需实体属性扫描。</summary>

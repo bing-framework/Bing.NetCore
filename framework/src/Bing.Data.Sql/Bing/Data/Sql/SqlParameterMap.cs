@@ -6,11 +6,17 @@ using Bing.Extensions;
 
 namespace Bing.Data.Sql;
 
+// 让绑定器使用本次静态参数快照解析映射，不修改原始映射或共享参数源。
+internal interface ISqlParameterMapSourceOverride
+{
+    IReadOnlyCollection<SqlParameterMapItem> GetItems(object source);
+}
+
 /// <summary>
 /// 面向实体属性的 SQL 参数映射。
 /// </summary>
 /// <typeparam name="TEntity">实体类型。</typeparam>
-public class SqlParameterMap<TEntity> : ISqlParameterMap where TEntity : class
+public class SqlParameterMap<TEntity> : ISqlParameterMap, ISqlParameterMapSourceOverride where TEntity : class
 {
     /// <summary>
     /// 参数映射项字典
@@ -110,15 +116,20 @@ public class SqlParameterMap<TEntity> : ISqlParameterMap where TEntity : class
     }
 
     /// <inheritdoc />
-    public IReadOnlyCollection<SqlParameterMapItem> GetItems() =>
-        new ReadOnlyCollection<SqlParameterMapItem>(_items.Values.Select(ResolveItem).ToList());
+    public IReadOnlyCollection<SqlParameterMapItem> GetItems() => GetItems(_source);
+
+    IReadOnlyCollection<SqlParameterMapItem> ISqlParameterMapSourceOverride.GetItems(object source) => GetItems(source);
+
+    private IReadOnlyCollection<SqlParameterMapItem> GetItems(object source) =>
+        new ReadOnlyCollection<SqlParameterMapItem>(_items.Values.Select(item => ResolveItem(item, source)).ToList());
 
     /// <summary>
     /// 解析参数映射项
     /// </summary>
     /// <param name="item">参数映射项</param>
+    /// <param name="source">当前绑定使用的参数源。</param>
     /// <returns>解析后的参数映射项</returns>
-    private SqlParameterMapItem ResolveItem(SqlParameterMapItem item)
+    private SqlParameterMapItem ResolveItem(SqlParameterMapItem item, object source)
     {
         var result = new SqlParameterMapItem
         {
@@ -136,7 +147,7 @@ public class SqlParameterMap<TEntity> : ISqlParameterMap where TEntity : class
         };
         if (item.HasExplicitValue)
             return result;
-        if (TryGetValue(_source, item.Name, out var value) || TryGetValue(_source, item.PropertyName, out value))
+        if (TryGetValue(source, item.Name, out var value) || TryGetValue(source, item.PropertyName, out value))
         {
             result.Value = value;
             result.ValueResolved = true;
@@ -163,6 +174,8 @@ public class SqlParameterMap<TEntity> : ISqlParameterMap where TEntity : class
             return TryGetValue(readOnlyDictionary, name, out value);
         if (source is IDictionary<string, object> dictionary)
             return TryGetValue(dictionary, name, out value);
+        if (!SqlRuntimeFeatures.ReflectionFallbackEnabled)
+            throw SqlRuntimeFeatures.DynamicExecutionDisabled();
         var property = source.GetType().GetProperty(name,
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public |
             System.Reflection.BindingFlags.IgnoreCase);

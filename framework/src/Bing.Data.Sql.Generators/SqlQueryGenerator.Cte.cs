@@ -13,12 +13,22 @@ public sealed partial class SqlQueryGenerator
         if (model.Compilation.GetTypeByMetadataName("Bing.Data.Sql.SqlGeneratedCompositionTemplate") == null ||
             terminal.Method.Parameters.Length != 0 || terminal.Method.TypeArguments.Length != 1 ||
             !ResultTypeAccessible(terminal.Method.TypeArguments[0]) ||
-            terminal.Syntax.Expression is not MemberAccessExpressionSyntax { Expression: InvocationExpressionSyntax composition } ||
-            composition.ArgumentList.Arguments.Any(argument => argument.NameColon != null) ||
+            terminal.Syntax.Expression is not MemberAccessExpressionSyntax { Expression: InvocationExpressionSyntax tail }) return null;
+        var composition = tail;
+        var hasFinalOrder = false;
+        // 仅组合后的固定排序可共享结构；动态排序继续走原查询路径。
+        if (Method(tail, "OrderBy", "Extensions") && tail.ArgumentList.Arguments.Count == 1 &&
+            tail.ArgumentList.Arguments[0].NameColon == null && ConstantString(tail.ArgumentList.Arguments[0].Expression) &&
+            tail.Expression is MemberAccessExpressionSyntax { Expression: InvocationExpressionSyntax orderedComposition })
+        {
+            composition = orderedComposition;
+            hasFinalOrder = true;
+        }
+        if (composition.ArgumentList.Arguments.Any(argument => argument.NameColon != null) ||
             composition.Expression is not MemberAccessExpressionSyntax { Expression: InvocationExpressionSyntax root } ||
             !Query(root)) return null;
         InvocationExpressionSyntax branch;
-        if (Method(composition, "With", "Extensions") && composition.ArgumentList.Arguments.Count == 2 &&
+        if (!hasFinalOrder && Method(composition, "With", "Extensions") && composition.ArgumentList.Arguments.Count == 2 &&
             ConstantString(composition.ArgumentList.Arguments[0].Expression) &&
             composition.ArgumentList.Arguments[1].Expression is InvocationExpressionSyntax cteBranch)
             branch = cteBranch;

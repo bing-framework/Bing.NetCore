@@ -119,6 +119,95 @@ Test-Case 'CleanBuild_KeepsRebuildableSourceOutsideMeasurementReports' {
     finally { Set-Item Function:New-SqlBuildSnapshot -Value $originalSnapshot }
 }
 
+Test-Case 'CleanBuild_UsesExplicitSourceAndWorkRoots_BeforeBuild' {
+    $originalSnapshot = (Get-Item Function:New-SqlBuildSnapshot).ScriptBlock
+    $script:capturedSourceRoot = $null
+    $script:capturedSnapshotRoot = $null
+    try {
+        Set-Item Function:New-SqlBuildSnapshot -Value {
+            param([string]$SourceRoot, [string]$DestinationRoot)
+            $script:capturedSourceRoot = $SourceRoot
+            $script:capturedSnapshotRoot = $DestinationRoot
+            throw 'Explicit roots captured before build'
+        }
+        $work = Join-Path $testRoot 'explicit-work'
+        $report = Invoke-SqlCleanBuildPeak -ResultsDirectory (Join-Path $testRoot 'explicit-reports') `
+            -SourceRoot $fixture -WorkDirectory $work -TimeoutSeconds 1
+        if ($report.error -ne 'Explicit roots captured before build') { throw 'Snapshot capture did not run' }
+        if ($script:capturedSourceRoot -ne (Resolve-Path -LiteralPath $fixture).Path) {
+            throw 'Snapshot source root differs from the requested candidate'
+        }
+        $expected = [System.IO.Path]::GetFullPath($work) + [System.IO.Path]::DirectorySeparatorChar
+        if (-not $script:capturedSnapshotRoot.StartsWith($expected, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Snapshot was not routed to the requested work directory'
+        }
+    }
+    finally { Set-Item Function:New-SqlBuildSnapshot -Value $originalSnapshot }
+}
+
+Test-Case 'CleanBuild_EntryForwardsExplicitRoots_BeforeBuild' {
+    # 使用空夹具：即便入口未传递路径，也会在构建启动前失败，不接触实际仓库。
+    $toolRoot = Join-Path $testRoot 'entry-tool'
+    $toolPath = Join-Path $toolRoot 'eng/perf/Invoke-SqlCleanBuildPeak.ps1'
+    $source = Join-Path $testRoot 'entry-source'
+    $work = Join-Path $testRoot 'entry-work'
+    $reports = Join-Path $testRoot 'entry-reports'
+    New-Item -ItemType Directory -Path (Split-Path -Parent $toolPath), $source -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../Invoke-SqlCleanBuildPeak.ps1') -Destination $toolPath
+    $output = @(& (Get-Process -Id $PID).Path -NoProfile -File $toolPath -ResultsDirectory $reports `
+        -SourceRoot $source -WorkDirectory $work -TimeoutSeconds 1 2>&1)
+    $exitCode = $LASTEXITCODE
+    $receipts = @(Get-ChildItem -LiteralPath $reports -Recurse -Filter result.json -ErrorAction SilentlyContinue)
+    if ($exitCode -ne 1 -or $receipts.Count -ne 1) { throw 'Entry did not emit the expected pre-build failure receipt' }
+    $receipt = [System.IO.File]::ReadAllText($receipts[0].FullName, $utf8) | ConvertFrom-Json
+    if ($receipt.error -notlike "*$source*" -or $null -ne $receipt.command) {
+        throw 'Entry did not use the requested source before starting a build'
+    }
+    $snapshots = @(Get-ChildItem -LiteralPath $work -Directory -Recurse -ErrorAction SilentlyContinue | Where-Object Name -EQ 'source')
+    if ($snapshots.Count -ne 1) { throw 'Entry did not route its snapshot to the requested work directory' }
+}
+
+Test-Case 'CleanBuild_ResolvesSdkFromSnapshotBeforeBuild' {
+    $originalSnapshot = (Get-Item Function:New-SqlBuildSnapshot).ScriptBlock
+    $oldPath = $env:PATH
+    $oldMarker = [Environment]::GetEnvironmentVariable('BING_SQL_BUILD_TEST_SDK_CWD', 'Process')
+    $oldExit = $global:LASTEXITCODE
+    $script:capturedSnapshotRoot = $null
+    try {
+        $fakeBin = Join-Path $testRoot 'fake-sdk-bin'
+        $marker = Join-Path $testRoot 'sdk-cwd.txt'
+        New-Item -ItemType Directory -Path $fakeBin -Force | Out-Null
+        $fakeDotnet = Join-Path $fakeBin 'dotnet.ps1'
+        [System.IO.File]::WriteAllText($fakeDotnet, @'
+[System.IO.File]::WriteAllText($env:BING_SQL_BUILD_TEST_SDK_CWD, (Get-Location).Path, [System.Text.UTF8Encoding]::new($false))
+$global:LASTEXITCODE = 23
+'fake-sdk'
+'@, $utf8)
+        $env:PATH = $fakeBin + [System.IO.Path]::PathSeparator + $oldPath
+        [Environment]::SetEnvironmentVariable('BING_SQL_BUILD_TEST_SDK_CWD', $marker, 'Process')
+        if ((Get-Command dotnet).Source -ne $fakeDotnet) { throw 'Fake SDK command was not selected' }
+        Set-Item Function:New-SqlBuildSnapshot -Value {
+            param([string]$SourceRoot, [string]$DestinationRoot)
+            $script:capturedSnapshotRoot = $DestinationRoot
+            New-Item -ItemType Directory -Path $DestinationRoot -Force | Out-Null
+            return [ordered]@{ inputs = [ordered]@{}; count = 0 }
+        }
+        $report = Invoke-SqlCleanBuildPeak -ResultsDirectory (Join-Path $testRoot 'sdk-reports') `
+            -SourceRoot $fixture -WorkDirectory (Join-Path $testRoot 'sdk-work') -TimeoutSeconds 1
+        if ($report.error -ne 'Cannot determine dotnet SDK version.') { throw 'Fake SDK did not stop before the build' }
+        $sdkDirectory = [System.IO.File]::ReadAllText($marker, $utf8)
+        if ($sdkDirectory -ne $script:capturedSnapshotRoot) {
+            throw "SDK lookup used '$sdkDirectory' instead of the build snapshot '$script:capturedSnapshotRoot'"
+        }
+    }
+    finally {
+        $env:PATH = $oldPath
+        [Environment]::SetEnvironmentVariable('BING_SQL_BUILD_TEST_SDK_CWD', $oldMarker, 'Process')
+        $global:LASTEXITCODE = $oldExit
+        Set-Item Function:New-SqlBuildSnapshot -Value $originalSnapshot
+    }
+}
+
 Test-Case 'Snapshot_PreservesUtf8BytesAndHashes_AndDoesNotFollowSourceMutation' {
     $destination = Join-Path $testRoot 'isolated'
     $manifest = New-SqlBuildSnapshot -SourceRoot $fixture -DestinationRoot $destination

@@ -1,10 +1,12 @@
 # SQL 性能验证工具
 
+固定候选 `ef35147b` 的干净构建 Job 峰值为 395.090 MiB / 16.674 秒；R02 C1/C8 通过、C16 吞吐未达下限而失败，C32/C64 未运行，纯池排队未验证；C1 方法级 CPU 采样不能归因 C16。结论不覆盖后续共享增量。见构建证据（本机证据 `artifacts/ai-tasks/sql-build-peak/formal-verification.json`）及容量证据（本机证据 `artifacts/ai-tasks/sql-resource-stage4/README.md`）。
+
 在 Windows 上从仓库根目录运行 `pwsh -NoProfile -File eng/ci/tests/Invoke-SqlBenchmarkSmoke.Tests.ps1`，可编译 CPU 采样工具并运行方法归因、源码快照和构建进程树测试。各项报告保存在这次冒烟运行的目录下，默认位于 `artifacts/benchmarks/sql-smoke/run-<批次标识>`。
 
 新增性能测量的报告、日志和探针输出统一使用 `artifacts/benchmarks/<任务或套件>/<运行批次>/`；临时源码、构建和中间文件使用 `artifacts/validation/`。BenchmarkDotNet 命令必须显式传入 `--artifacts`，诊断探针必须指定对应的输出参数，不在 `ai_docs/tasks/` 中创建运行产物。正式发布验证沿用 `artifacts/benchmarks/release-candidate/`。
 
-2026-11-25当前候选验收见[证据](../../artifacts/ai-tasks/r02-rc/verification.json)：干净构建378.406MiB/16.737秒通过；正式C1为2402.49 req/s，低于2500，P99=4ms且零失败，首格FAIL后停止余下档位。175个运行文件在执行前后身份一致，应用/数据库CPU、内存和IO观测及清理通过。当前没有新的方法级CPU栈；不能将历史CPU报告或不同候选容量结果合成当前PASS。
+2026-11-25当时的候选验收见[证据](../../artifacts/ai-tasks/r02-rc/verification.json)：干净构建378.406MiB/16.737秒通过；正式C1为2402.49 req/s，低于2500，P99=4ms且零失败，首格FAIL后停止余下档位。175个运行文件在执行前后身份一致，应用/数据库CPU、内存和IO观测及清理通过。该历史候选当时没有新的方法级CPU栈；不能将历史CPU报告或不同候选容量结果合成当前PASS。
 
 本轮新增完整运行清单和可复用入口，工具职责检查59项通过。既有[完整五格证据](../../artifacts/ai-tasks/r02-final/verification.json)属于旧候选：容量4/5通过、C1=2405.39req/s未达标，构建356.262MiB/18.433秒通过；仅作历史记录。
 
@@ -346,9 +348,9 @@ pwsh -NoProfile -File eng/perf/tests/SqlCapacityGate.Tests.ps1
 pwsh -NoProfile -File eng/perf/Invoke-SqlCleanBuildPeak.ps1
 ```
 
-默认报告父目录为 `artifacts/benchmarks/sql-build`。可通过 `-ResultsDirectory <目录>` 指定报告父目录，`-RestoreConfigFile <NuGet.Config>` 指定离线源配置，`-TimeoutSeconds <秒>` 指定整棵进程树的观察窗口（默认 900 秒）。工具不下载 SDK，也不改动源仓库的构建产物；SDK 由现有 `global.json` 决定。默认源配置可能访问网络；离线配置必须能从宿主已有 NuGet 缓存恢复全部依赖。
+默认报告父目录为 `artifacts/benchmarks/sql-build`。可通过 `-ResultsDirectory <目录>` 指定报告父目录，`-RestoreConfigFile <NuGet.Config>` 指定离线源配置，`-TimeoutSeconds <秒>` 指定整棵进程树的观察窗口（默认 900 秒）。`-SourceRoot <目录>` 可指定被测源码根目录，`-WorkDirectory <目录>` 可指定临时源码和构建输出的父目录；相对路径均相对于脚本所在仓库解析。选择其他源码根目录时，调用方应另行核对其提交、工作树与输入清单。工具不下载 SDK，也不改动源仓库的构建产物；SDK 由被测源码的 `global.json` 决定。默认源配置可能访问网络；离线配置必须能从宿主已有 NuGet 缓存恢复全部依赖。
 
-每次把根构建配置、EditorConfig、asset、framework/src、SQL 基准工程及其 Models 工程复制到 `artifacts/validation/sql-build/run-<GUID>/source`，日志、逐文件 SHA256 manifest 和结果保存在报告父目录的同名批次中。Models 引用的 SQL 库和生成器均由 framework/src 提供。复制时排除 bin、obj、.codex-build、工程同名生成 XML 文档等历史产物及目录链接，保留 UTF-8 字节。该副本从无中间产物的状态构建 `Bing.Data.Sql.Benchmarks.csproj` 的完整项目引用图，Release、单 MSBuild 节点、关闭编译服务器及节点复用；包含 restore，复用宿主包缓存。它不构建整个 Bing.All.slnx，也不清空包缓存。归档并核对最终证据后，调用方应清理 result.json 中 source.root 所属的本次 validation 批次。
+每次把根构建配置、EditorConfig、asset、framework/src、SQL 基准工程及其 Models 工程复制到工作父目录下的 `run-<GUID>/source`；默认工作父目录为 `artifacts/validation/sql-build`。日志、逐文件 SHA256 manifest 和结果保存在报告父目录的同名批次中，收据的 `source.inputRoot` 记录被测源码根目录。Models 引用的 SQL 库和生成器均由 framework/src 提供。复制时排除 bin、obj、.codex-build、工程同名生成 XML 文档等历史产物及目录链接，保留 UTF-8 字节。该副本从无中间产物的状态构建 `Bing.Data.Sql.Benchmarks.csproj` 的完整项目引用图，Release、单 MSBuild 节点、关闭编译服务器及节点复用；包含 restore，复用宿主包缓存。它不构建整个 Bing.All.slnx，也不清空包缓存。归档并核对最终证据后，调用方应清理 result.json 中 source.root 所属的本次 validation 批次。
 
 `BuildProcessTree.cs` 在恢复根进程前把它加入 Windows Job，子孙继承同一 Job；等待 Job 中全部进程退出，根进程提前退出不会提前结束测量。超时终止整棵进程树并保留失败报告。标准输出与错误输出写入同一个 build.log，不经过 shell。
 

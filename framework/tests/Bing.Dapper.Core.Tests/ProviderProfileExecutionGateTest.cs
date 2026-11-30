@@ -22,6 +22,7 @@ namespace Bing.Dapper.Core.Tests;
 /// <summary>
 /// Provider Profile 执行能力 Gate 测试。
 /// </summary>
+[Collection("Strict parameter reflection switch")]
 public sealed class ProviderProfileExecutionGateTest
 {
     /// <summary>
@@ -613,13 +614,16 @@ public sealed class ProviderProfileExecutionGateTest
     /// </summary>
     /// <param name="profile">要注册到测试容器的 Provider 能力配置。</param>
     /// <param name="mode">SQL 执行模式。</param>
+    /// <param name="models">可选的生成式模型提供器。</param>
     /// <returns>返回注册指定 Profile Provider 的服务容器。</returns>
     private static ServiceProvider CreateServiceProvider(SqlProviderProfile profile,
-        SqlExecutionMode mode = SqlExecutionMode.Compatible)
+        SqlExecutionMode mode = SqlExecutionMode.Compatible, IEntityModelMetadataProvider models = null)
     {
         var services = new ServiceCollection();
         services.AddSqlCore();
         services.ConfigureSqlMetadata(options => options.ExecutionMode = mode);
+        if (models != null)
+            services.AddSingleton(models);
         services.AddSingleton<ISqlProvider>(new ProfileGateProvider(profile));
         return services.BuildServiceProvider();
     }
@@ -648,6 +652,9 @@ public sealed class ProviderProfileExecutionGateTest
         public ProfileGateQuery(IServiceProvider serviceProvider, SqlOptions options) : base(serviceProvider, options)
         {
         }
+
+        public SqlPreparedCommand PrepareTextPlan(string sql, object parameters) =>
+            PrepareCommand(SqlQueryPlan.Create(sql, parameters));
 
         /// <inheritdoc />
         protected override ISqlBuilder CreateSqlBuilder() => null;
@@ -858,4 +865,260 @@ public sealed class ProviderProfileExecutionGateTest
         /// <inheritdoc />
         public object Value { get; set; }
     }
+
+    /// <summary>
+    /// 严格生成模式不能在过程描述阶段探测 Dapper 动态参数的反射元数据。
+    /// </summary>
+    [Fact]
+    public void ProcedureDescription_WhenGeneratedOnly_ShouldRejectDynamicParameters()
+    {
+        var connection = CreateConnection();
+        using var services = CreateServiceProvider(new SqlProviderProfile
+        {
+            Procedure = new SqlProviderProcedureCapabilities
+            {
+                SupportsStoredProcedures = true,
+                SupportsOutputParameters = true
+            }
+        }, SqlExecutionMode.GeneratedOnly);
+        using var query = new ProfileGateQuery(services, CreateOptions(connection.Object));
+        var parameters = new global::Dapper.DynamicParameters();
+        parameters.Add("value", 7);
+
+        Assert.Throws<NotSupportedException>(() => query.Procedure("GetReport", parameters));
+        connection.Verify(item => item.Open(), Times.Never);
+        connection.Verify(item => item.CreateCommand(), Times.Never);
+    }
+
+    /// <summary>
+    /// 严格生成模式不能在过程能力检查阶段读取映射的普通对象源。
+    /// </summary>
+    [Fact]
+    public void ProcedureDescription_WhenGeneratedOnly_ShouldRejectObjectMapBeforeReadingIt()
+    {
+        var connection = CreateConnection();
+        using var services = CreateServiceProvider(new SqlProviderProfile
+        {
+            Procedure = new SqlProviderProcedureCapabilities
+            {
+                SupportsStoredProcedures = true,
+                SupportsOutputParameters = true
+            }
+        }, SqlExecutionMode.GeneratedOnly);
+        using var query = new ProfileGateQuery(services, CreateOptions(connection.Object));
+        var source = new StrictMapSource();
+        var map = new SqlParameterMap<StrictMapSource>().UseSource(source).Map("Value", item => item.Value);
+
+        Assert.Throws<NotSupportedException>(() => query.Procedure("GetReport", map));
+        Assert.Equal(0, source.ReadCount);
+        connection.Verify(item => item.Open(), Times.Never);
+        connection.Verify(item => item.CreateCommand(), Times.Never);
+    }
+
+    /// <summary>生成参数映射在构建过程描述时不触发对象读取。</summary>
+    [Fact]
+    public void ProcedureDescription_WhenGeneratedOnly_ShouldAcceptRegisteredObjectMapWithoutReadingIt()
+    {
+        var models = new RegisteredEntityModelMetadataProvider(new EntityModelMetadata(typeof(StrictMapSource),
+            "source", null, new[]
+            {
+                EntityPropertyMetadata.CreateGenerated(nameof(StrictMapSource.Value), typeof(string), true, false,
+                    generatedGetter: source => ((StrictMapSource)source).Value)
+            }));
+        var connection = CreateConnection();
+        using var services = CreateServiceProvider(new SqlProviderProfile
+        {
+            Procedure = new SqlProviderProcedureCapabilities
+            {
+                SupportsStoredProcedures = true,
+                SupportsOutputParameters = true
+            }
+        }, SqlExecutionMode.GeneratedOnly, models);
+        using var query = new ProfileGateQuery(services, CreateOptions(connection.Object));
+        var source = new StrictMapSource();
+        var map = new SqlParameterMap<StrictMapSource>().UseSource(source).Map("Value", item => item.Value);
+
+        Assert.NotNull(query.Procedure("GetReport", map));
+        Assert.Equal(0, source.ReadCount);
+        connection.Verify(item => item.Open(), Times.Never);
+        connection.Verify(item => item.CreateCommand(), Times.Never);
+    }
+
+    /// <summary>文本计划的冻结快照不能抢先反射读取未登记的参数源。</summary>
+    [Fact]
+    public void PrepareTextPlan_WhenGeneratedOnly_ShouldRejectUnregisteredMapBeforeReadingIt()
+    {
+        var connection = CreateConnection();
+        using var services = CreateServiceProvider(new SqlProviderProfile(), SqlExecutionMode.GeneratedOnly);
+        using var query = new ProfileGateQuery(services, CreateOptions(connection.Object));
+        var source = new StrictMapSource();
+        var map = new SqlParameterMap<StrictMapSource>().UseSource(source).Map("Value", item => item.Value);
+
+        Assert.Throws<NotSupportedException>(() => query.PrepareTextPlan("SELECT @Value", map));
+        Assert.Equal(0, source.ReadCount);
+        connection.Verify(item => item.CreateCommand(), Times.Never);
+    }
+
+    /// <summary>文本计划从静态读取器冻结完整 SQL 和本次参数。</summary>
+    [Fact]
+    public void PrepareTextPlan_WhenGeneratedOnly_ShouldSnapshotRegisteredMapWithGeneratedGetter()
+    {
+        var models = new RegisteredEntityModelMetadataProvider(new EntityModelMetadata(typeof(StrictMapSource),
+            "source", null, new[]
+            {
+                EntityPropertyMetadata.CreateGenerated(nameof(StrictMapSource.Value), typeof(string), true, false,
+                    generatedGetter: source => ((StrictMapSource)source).ReadGeneratedValue())
+            }));
+        var connection = CreateConnection();
+        using var services = CreateServiceProvider(new SqlProviderProfile(), SqlExecutionMode.GeneratedOnly, models);
+        using var query = new ProfileGateQuery(services, CreateOptions(connection.Object));
+        var source = new StrictMapSource();
+        var map = new SqlParameterMap<StrictMapSource>().UseSource(source).Map("Value", item => item.Value);
+
+        var prepared = query.PrepareTextPlan("SELECT @Value", map);
+        Assert.Equal("SELECT @Value", prepared.Sql);
+        Assert.Equal("source", Assert.Single(Assert.IsAssignableFrom<IEnumerable<SqlParam>>(prepared.ParameterSource)).Value);
+        Assert.Equal(1, source.ReadCount);
+        Assert.Equal(1, source.GeneratedReads);
+        connection.Verify(item => item.CreateCommand(), Times.Never);
+    }
+
+    /// <summary>文本计划按映射顺序读取本次值，不访问未使用属性或显式值属性。</summary>
+    [Fact]
+    public void PrepareTextPlan_WhenGeneratedOnly_ShouldReadOnlyMappedValuesInOrder()
+    {
+        var models = new RegisteredEntityModelMetadataProvider(new EntityModelMetadata(typeof(PlanMapSource),
+            "source", null, new[]
+            {
+                EntityPropertyMetadata.CreateGenerated(nameof(PlanMapSource.Selected), typeof(int), true, false,
+                    generatedGetter: source => ((PlanMapSource)source).Selected),
+                EntityPropertyMetadata.CreateGenerated(nameof(PlanMapSource.Unrelated), typeof(int), true, false,
+                    generatedGetter: source => ((PlanMapSource)source).Unrelated)
+            }));
+        var connection = CreateConnection();
+        using var services = CreateServiceProvider(new SqlProviderProfile(), SqlExecutionMode.GeneratedOnly, models);
+        using var query = new ProfileGateQuery(services, CreateOptions(connection.Object));
+        var source = new PlanMapSource();
+        var map = new SqlParameterMap<PlanMapSource>().UseSource(source)
+            .Map("first", item => item.Selected).Map("second", item => item.Selected)
+            .Add("fixed", item => item.Unrelated, 9);
+
+        var prepared = query.PrepareTextPlan("SELECT @first, @second, @fixed", map);
+        Assert.Equal("SELECT @first, @second, @fixed", prepared.Sql);
+        var parameters = Assert.IsAssignableFrom<IEnumerable<SqlParam>>(prepared.ParameterSource).ToArray();
+        Assert.Equal(new[] { "@first", "@second", "@fixed" }, parameters.Select(item => item.Name));
+        Assert.Equal(new object[] { 1, 2, 9 }, parameters.Select(item => item.Value));
+        Assert.Equal(2, source.Reads);
+    }
+
+    /// <summary>宿主禁用反射时，兼容模式的文本计划仍可使用已登记读取器。</summary>
+    [Fact]
+    public void PrepareTextPlan_WhenHostDisablesFallback_ShouldUseRegisteredGetter()
+    {
+        const string switchName = "Bing.Data.Sql.ReflectionFallbackEnabled";
+        var previous = !AppContext.TryGetSwitch(switchName, out var enabled) || enabled;
+        try
+        {
+            AppContext.SetSwitch(switchName, false);
+            var models = new RegisteredEntityModelMetadataProvider(new EntityModelMetadata(typeof(StrictMapSource),
+                "source", null, new[]
+                {
+                    EntityPropertyMetadata.CreateGenerated(nameof(StrictMapSource.Value), typeof(string), true, false,
+                        generatedGetter: source => ((StrictMapSource)source).ReadGeneratedValue())
+                }));
+            var connection = CreateConnection();
+            using var services = CreateServiceProvider(new SqlProviderProfile(), SqlExecutionMode.Compatible, models);
+            using var query = new ProfileGateQuery(services, CreateOptions(connection.Object));
+            var source = new StrictMapSource();
+            var map = new SqlParameterMap<StrictMapSource>().UseSource(source).Map("Value", item => item.Value);
+
+            var prepared = query.PrepareTextPlan("SELECT @Value", map);
+            Assert.Equal("SELECT @Value", prepared.Sql);
+            Assert.Equal("source", Assert.Single(Assert.IsAssignableFrom<IEnumerable<SqlParam>>(prepared.ParameterSource)).Value);
+            Assert.Equal(1, source.GeneratedReads);
+        }
+        finally { AppContext.SetSwitch(switchName, previous); }
+    }
+
+    /// <summary>宿主禁用反射时，过程能力检查不提前读取已登记对象。</summary>
+    [Fact]
+    public void ProcedureDescription_WhenHostDisablesFallback_ShouldCheckRegisteredMapWithoutReading()
+    {
+        const string switchName = "Bing.Data.Sql.ReflectionFallbackEnabled";
+        var previous = !AppContext.TryGetSwitch(switchName, out var enabled) || enabled;
+        try
+        {
+            AppContext.SetSwitch(switchName, false);
+            var models = new RegisteredEntityModelMetadataProvider(new EntityModelMetadata(typeof(StrictMapSource),
+                "source", null, new[]
+                {
+                    EntityPropertyMetadata.CreateGenerated(nameof(StrictMapSource.Value), typeof(string), true, false,
+                        generatedGetter: source => ((StrictMapSource)source).ReadGeneratedValue())
+                }));
+            var connection = CreateConnection();
+            using var services = CreateServiceProvider(new SqlProviderProfile
+            {
+                Procedure = new SqlProviderProcedureCapabilities
+                {
+                    SupportsStoredProcedures = true, SupportsOutputParameters = true
+                }
+            }, SqlExecutionMode.Compatible, models);
+            using var query = new ProfileGateQuery(services, CreateOptions(connection.Object));
+            var source = new StrictMapSource();
+            var map = new SqlParameterMap<StrictMapSource>().UseSource(source).Map("Value", item => item.Value);
+
+            Assert.NotNull(query.Procedure("GetReport", map));
+            Assert.Equal(0, source.ReadCount);
+            Assert.Equal(0, source.GeneratedReads);
+            connection.Verify(item => item.CreateCommand(), Times.Never);
+        }
+        finally { AppContext.SetSwitch(switchName, previous); }
+    }
+
+    /// <summary>静态映射的输出方向在读取对象前接受 Provider 能力校验。</summary>
+    [Fact]
+    public void ProcedureDescription_WhenGeneratedOnly_ShouldRejectRegisteredOutputBeforeReadingSource()
+    {
+        var models = new RegisteredEntityModelMetadataProvider(new EntityModelMetadata(typeof(StrictMapSource),
+            "source", null, new[]
+            {
+                EntityPropertyMetadata.CreateGenerated(nameof(StrictMapSource.Value), typeof(string), true, false,
+                    generatedGetter: source => ((StrictMapSource)source).ReadGeneratedValue())
+            }));
+        var connection = CreateConnection();
+        using var services = CreateServiceProvider(new SqlProviderProfile
+        {
+            Procedure = new SqlProviderProcedureCapabilities
+            {
+                SupportsStoredProcedures = true,
+                SupportsOutputParameters = false
+            }
+        }, SqlExecutionMode.GeneratedOnly, models);
+        using var query = new ProfileGateQuery(services, CreateOptions(connection.Object));
+        var source = new StrictMapSource();
+        var map = new SqlParameterMap<StrictMapSource>().UseSource(source).AddOutput("Value", item => item.Value);
+
+        var exception = Assert.Throws<NotSupportedException>(() => query.Procedure("GetReport", map));
+        Assert.True(SqlCapabilityFailure.TryGetReason(exception, out var reason));
+        Assert.Equal(SqlCapabilityFailureReason.ProviderImplementationGap, reason);
+        Assert.Equal(0, source.ReadCount);
+        Assert.Equal(0, source.GeneratedReads);
+        connection.Verify(item => item.CreateCommand(), Times.Never);
+    }
+
+    private sealed class StrictMapSource
+    {
+        public int ReadCount { get; private set; }
+        public int GeneratedReads { get; private set; }
+        public string Value { get { ReadCount++; return "source"; } }
+        public string ReadGeneratedValue() { GeneratedReads++; return Value; }
+    }
+
+    private sealed class PlanMapSource
+    {
+        public int Reads;
+        public int Selected => ++Reads;
+        public int Unrelated => throw new InvalidOperationException("unmapped getter must not run");
+    }
+
 }
